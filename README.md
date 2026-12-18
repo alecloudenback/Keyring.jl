@@ -4,54 +4,121 @@
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://alecloudenback.github.io/Keyring.jl/dev/)
 [![Build Status](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml?query=branch%3Amain)
 
-Store credentials in the operating system's credential store. Keyring has no runtime
-package dependencies and requires Julia 1.10 or later. Use an application-specific target to avoid collisions.
+Keyring stores passwords and API tokens in Windows Credential Manager or macOS
+Keychain. Your Julia script can retrieve them later, even after you restart Julia.
+Keyring requires Julia 1.10 or later and has no runtime package dependencies.
 
-## Quickstart
+## Example for Keyring 2.0
 
-Run this in a terminal. Saving replaces the existing credential for this target on Windows.
+Suppose a Julia script needs a GitHub token. You can save the token once and
+keep it out of the script and your REPL history. These examples use the 2.0
+API on the main branch.
+
+### 1. Save the token once
+
+Run this in a Julia terminal. Paste the token at the hidden prompt.
+Replace `alice` with your GitHub username throughout the example.
 
 ```julia
 using Keyring
 
-let password = Base.getpass("Service password")
-    try
-        set_credential("org.example.app/service", "alice", password)
-    finally
-        Base.shred!(password)
-    end
+token = Base.getpass("GitHub token")
+try
+    set_credential("my-script/github/alice", "alice", token)
+finally
+    Base.shred!(token)
 end
-
-result = with_credential("org.example.app/service"; username="alice") do c
-    # Pass c.secret (a borrowed Base.SecretBuffer) to a trusted consumer here.
-    return nothing
-end
-isnothing(result) && @warn "Credential missing"
 ```
 
-A successful callback returns `Some(result)`, even when it returns `nothing`.
-A missing record returns `nothing`. Store failures throw `CredentialError`.
-The buffer is wiped on callback exit. Avoid returning or printing secrets.
-`get_credential` remains available when a library requires an immutable string.
+The first argument is a name you choose for the stored credential. The second
+identifies the account. Use the same pair when you look it up later.
 
-## Supported platforms
+`Base.getpass` reads the token without displaying it. The `finally` block runs
+even if saving fails. `Base.shred!` clears the temporary buffer in Julia and
+leaves the saved entry in the OS store.
 
-- Windows Credential Manager. The case-insensitive target identifies one generic
-  credential. The username is metadata. Secrets persist across logins for the
-  same user on this computer. Remove entries in Credential Manager under Windows
-  Credentials, Generic Credentials.
-- macOS Keychain. The default file-based keychain is selected for each operation.
-  The service and username together identify a generic password. A new username
-  creates a separate account. Supply `username` on reads when several accounts
-  share a service. Otherwise the lookup throws a `CredentialError` with reason
-  `:ambiguous`. Remove a specific entry with
-  `Mac.delete_credential(Mac.MacCredentialManager(), target, username)`.
+### 2. Use it from a new Julia session
+
+This function sends the token to [GitHub's authenticated user endpoint](https://docs.github.com/en/rest/users/users#get-the-authenticated-user).
+It returns the HTTP status code and discards the response body.
+
+```julia
+using Keyring
+using Downloads
+
+function github_status()
+    credential = get_credential("my-script/github/alice"; username="alice")
+    if isnothing(credential)
+        error("Save your GitHub token first")
+    end
+
+    response = Downloads.request(
+        "https://api.github.com/user",
+        headers = ["Authorization" => "Bearer " * credential.secret],
+        output = devnull,
+    )
+    return response.status
+end
+
+github_status()
+```
+
+A status of `200` means GitHub accepted the token. A `401` means GitHub rejected
+it. To replace a token, repeat step 1 with the same name and username.
+
+`get_credential` returns `nothing` when there is no match. Store failures throw
+`CredentialError`. The token and HTTP header here are ordinary Julia strings
+that cannot be wiped. Avoid printing them or enabling request tracing.
+
+### 3. Remove the saved copy
+
+```julia
+delete_credential("my-script/github/alice", "alice")
+```
+
+This returns `true` if the entry was removed and `false` if there was no match.
+Deleting a local copy does not revoke the token at GitHub.
+
+### When your application can work with a buffer
+
+Prefer `with_credential` when you can avoid making a string. For example, before
+step 3 you can check locally whether the saved token is empty.
+
+```julia
+result = with_credential("my-script/github/alice"; username="alice") do credential
+    return isempty(credential.secret)
+end
+```
+
+Julia passes the block between `do` and `end` to Keyring as a function. Keyring
+calls it only if the entry exists, then wipes the borrowed buffer even if the
+function throws. The result is `Some(false)` for a nonempty token, `Some(true)`
+for an empty token, and `nothing` for a missing entry. The wrapper also lets you
+distinguish a block that returned `nothing` from one that never ran.
+
+## How accounts work
+
+Use a different target for each account, as in `my-script/github/alice` and
+`my-script/github/bob`. This works consistently on both systems.
+
+| Operation on the same target | Windows | macOS |
+| --- | --- | --- |
+| Save Alice, then Bob | Bob replaces Alice | Both entries remain |
+| Read without a username | Returns Bob | Throws `CredentialError` with reason `:ambiguous` |
+| Delete Alice | Returns `false` and leaves Bob alone | Removes Alice and keeps Bob |
+
+Windows targets are case-insensitive and persist across logins for the same
+user on the same computer. Windows checks the username and deletes by target
+in separate calls. Avoid concurrent updates to a shared target from different
+processes. macOS uses the default file-based keychain and matches service and
+account together.
 
 ## Migrating to 2.0
 
 Check misses with `isnothing`. Version 1 on Windows already returned `nothing`
 despite documenting `Some(nothing)`. The undefined `get_password` and
 `set_password` exports are gone. Unsupported systems now throw `CredentialError`.
+The platform modules are available as `Keyring.Windows` and `Keyring.Mac`.
 Use nonempty UTF-8 identifiers and UTF-8 secrets without embedded NULs. Windows
 accepts up to 2,560 encoded bytes and reads the previous terminated format.
 

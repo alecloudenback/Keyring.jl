@@ -1,6 +1,10 @@
 using Keyring
 using Test
 
+@test !(:Windows in names(Keyring))
+@test !(:Mac in names(Keyring))
+using Keyring: Windows, Mac
+
 include("contract.jl")
 include("windows_buffers.jl")
 

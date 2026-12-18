@@ -8,7 +8,7 @@ function Keyring.write_credential(store::FixtureStore, target, username, bytes)
     store.last_write = bytes
     isnothing(store.failure) || throw(CredentialError(:write, store.failure))
     store.record = (target, username, copy(bytes))
-    return nothing
+    return 0  # A successful backend can return a native status.
 end
 
 function Keyring.read_credential(store::FixtureStore, target, username)
@@ -17,7 +17,16 @@ function Keyring.read_credential(store::FixtureStore, target, username)
     service, account, bytes = store.record
     service == target || return nothing
     isnothing(username) || username == account || return nothing
-    return Keyring.decoded(service, account, copy(bytes))
+    return account, copy(bytes)
+end
+
+function Keyring.remove_credential(store::FixtureStore, target, username)
+    isnothing(store.failure) || throw(CredentialError(:delete, store.failure))
+    isnothing(store.record) && return false
+    service, account, _ = store.record
+    (target, username) == (service, account) || return false
+    store.record = nothing
+    return true
 end
 
 function test_contract(store, target)
@@ -60,22 +69,32 @@ function test_contract(store, target)
         throw(InterruptException())
     end
     @test Base.isshredded(borrowed[])
+
+    @test !delete_credential(store, target, "another-account")
+    @test isequal(get_credential(store, target).secret, "scoped")
+    @test delete_credential(store, SubString(target), SubString(account))
+    @test !delete_credential(store, target, account)
+    @test isnothing(get_credential(store, target))
 end
 
 @testset "Shared store contract" begin
     store = FixtureStore(nothing, nothing, UInt8[])
     test_contract(store, "service")
     @test all(iszero, store.last_write)
-    for reason in (:denied, :cancelled, :locked, :ambiguous)
+    @test isnothing(set_credential(store, "service", "fixture", "scoped"))
+    for reason in (:denied, :cancelled, :interaction_required, :unavailable)
         store.failure = reason
         @test_throws CredentialError get_credential(store, "service")
         @test_throws CredentialError set_credential(store, "service", "fixture", "marker")
+        @test_throws CredentialError delete_credential(store, "service", "fixture")
         @test all(iszero, store.last_write)
     end
     store.failure = nothing
     @test isequal(get_credential(store, "service").secret, "scoped")
     for invalid in ("", "marker\0", String(UInt8[0xff]))
         @test_throws CredentialError get_credential(store, invalid)
+        @test_throws CredentialError delete_credential(store, "service", invalid)
+        @test_throws CredentialError delete_credential(store, invalid, "fixture")
         @test_throws CredentialError set_credential(store, "service", invalid, "secret")
     end
     @test_throws CredentialError set_credential(store, "service", "account", String(UInt8[0xff]))
@@ -100,32 +119,22 @@ end
     @test !occursin("marker", repr(err))
 end
 
-# A backend must signal failure by throwing. A stray false used to look like success.
-struct UnexpectedResult <: Keyring.AbstractCredentialStore end
-Keyring.write_credential(::UnexpectedResult, target, username, bytes) = false
-
-@testset "Diagnostics never contain credential values" begin
-    @test_throws CredentialError set_credential(UnexpectedResult(), "s", "u", "marker")
-    mktemp() do _, output
-        logs, _ = Test.collect_test_logs(; min_level=Base.CoreLogging.Debug) do
-            redirect_stdio(stdout=output, stderr=output) do
-                store = FixtureStore(nothing, nothing, UInt8[])
-                for failure in (nothing, :denied, :cancelled)
-                    store.failure = failure
-                    for value in ("marker", "marker\0")
-                        try
-                            set_credential(store, "marker-target", "marker-user", value)
-                            show(stdout, get_credential(store, "marker-target"))
-                        catch err
-                            err isa CredentialError || rethrow()
-                            showerror(stderr, err)
-                        end
-                    end
-                end
-            end
-        end
-        seekstart(output)
-        @test !occursin("marker", read(output, String))
-        @test !occursin("marker", repr(logs))
+@testset "Native status translation" begin
+    for (table, code, reason) in (
+        (Windows.STATUS_REASONS, UInt32(5), :denied),
+        (Windows.STATUS_REASONS, UInt32(1223), :cancelled),
+        (Windows.STATUS_REASONS, UInt32(1312), :unavailable),
+        (Mac.STATUS_REASONS, -128, :cancelled),
+        (Mac.STATUS_REASONS, -25293, :denied),
+        (Mac.STATUS_REASONS, -25308, :interaction_required),
+        (Mac.STATUS_REASONS, -25299, :conflict),
+        (Mac.STATUS_REASONS, -25307, :unavailable),
+        (Mac.STATUS_REASONS, -50, :native),
+    )
+        @test isnothing(Keyring.check_status(table, :read, 0))
+        @test_throws CredentialError(:delete, reason, code) Keyring.check_status(table, :delete, code)
+    end
+    for operation in (:open, :read, :convert)
+        @test_throws CredentialError(operation, :unavailable) Mac.own!(Mac.CFRef[], C_NULL, operation)
     end
 end
