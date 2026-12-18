@@ -16,7 +16,8 @@ end
         set_credential(target, "alice", "original")
         @test_throws CredentialError set_credential(target, "bob", "a"^1281)
         @test isequal(get_credential(target).secret, "original")
-        set_credential(uppercase(target), "bob", "replacement")
+        set_credential(target, "bob", "replacement")
+        @test get_credential(uppercase(target)).username == "bob"
         @test get_credential(target).username == "bob"
         @test isnothing(get_credential(target; username="alice"))
         @test !delete_credential(target, "alice")
