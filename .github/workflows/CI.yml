@@ -32,7 +32,7 @@ jobs:
       - name: Test on a disposable hosted runner
         env:
           KEYRING_NATIVE_TESTS: 'true'
-        run: julia --startup-file=no --project=. -e "using Pkg; Pkg.test()"
+        run: julia --startup-file=no --project=. test/runtests.jl
 
   docs:
     if: github.event_name != 'push'
