@@ -1,7 +1,6 @@
 # Keep every Create/Copy result alive for the duration of one synchronous
 # Keychain operation. Values obtained via Get and framework constants are borrowed.
 const CF = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-const Security = "/System/Library/Frameworks/Security.framework/Security"
 const CFRef = Ptr{Cvoid}
 const UTF8 = UInt32(0x08000100)
 
@@ -16,16 +15,12 @@ function scoped(f)
     end
 end
 
-function own!(owned, ref)
-    ref == C_NULL && throw(CredentialError(:convert, :unavailable))
+function own!(owned, ref, operation=:convert)
+    ref == C_NULL && throw(CredentialError(operation, :unavailable))
     push!(owned, ref)
     return ref
 end
 
-# cglobal needs a literal symbol. Resolve the pointer at runtime, never in a precompile cache.
-macro sec(name)
-    return :(unsafe_load(cglobal(($(QuoteNode(name)), Security), CFRef)))
-end
 cf_true() = unsafe_load(cglobal((:kCFBooleanTrue, CF), CFRef))
 
 function cf_string(owned, text)
@@ -56,34 +51,30 @@ function dictionary(owned, entries...)
         cglobal((:kCFTypeDictionaryValueCallBacks, CF))))
 end
 
-malformed() = throw(CredentialError(:read, :malformed))
-
-function checked(ref, expected)
-    ref == C_NULL && malformed()
-    ccall((:CFGetTypeID, CF), Culong, (CFRef,), ref) == expected || malformed()
+function checked(ref, expected, operation)
+    ref == C_NULL && throw(CredentialError(operation, :malformed))
+    ccall((:CFGetTypeID, CF), Culong, (CFRef,), ref) == expected || throw(CredentialError(operation, :malformed))
     return ref
 end
 
-function attribute(dict, name)
-    checked(dict, ccall((:CFDictionaryGetTypeID, CF), Culong, ()))
+function attribute(dict, name, operation)
+    checked(dict, ccall((:CFDictionaryGetTypeID, CF), Culong, ()), operation)
     return ccall((:CFDictionaryGetValue, CF), CFRef, (CFRef, CFRef), dict, name)
 end
 
-function account_name(dict)
-    ref = attribute(dict, @sec(kSecAttrAccount))
-    checked(ref, ccall((:CFStringGetTypeID, CF), Culong, ()))
+function string_value(ref, operation)
+    checked(ref, ccall((:CFStringGetTypeID, CF), Culong, ()), operation)
     n = ccall((:CFStringGetLength, CF), Clong, (CFRef,), ref)
     chars = Vector{UInt16}(undef, n)
     ccall((:CFStringGetCharacters, CF), Cvoid,
           (CFRef, NTuple{2,Clong}, Ptr{UInt16}), ref, (0, n), chars)
     text = transcode(String, chars)
-    isvalid(text) && !occursin('\0', text) || malformed()
+    isvalid(text) && !occursin('\0', text) || throw(CredentialError(operation, :malformed))
     return text
 end
 
-function secret_data(dict)
-    ref = attribute(dict, @sec(kSecValueData))
-    checked(ref, ccall((:CFDataGetTypeID, CF), Culong, ()))
+function data_value(ref, operation)
+    checked(ref, ccall((:CFDataGetTypeID, CF), Culong, ()), operation)
     n = ccall((:CFDataGetLength, CF), Clong, (CFRef,), ref)
     bytes = Vector{UInt8}(undef, n)
     if n > 0

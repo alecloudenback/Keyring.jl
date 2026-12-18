@@ -5,7 +5,7 @@
             GC.gc()
             @test record.size == sizeof(transcode(UInt16, text))
             @test unsafe_string(record.target, 7) == "service"
-            c = Windows.decode_record(record, "service", nothing)
+            c = Keyring.decoded("service", Windows.account_name(record, :read), Windows.secret_bytes(record))
             try
                 @test c.username == "user"
                 @test isequal(read(c.secret, String), text)
@@ -20,13 +20,18 @@
     user = UInt16[0x75, 0]
     function fixture(f, units, size=sizeof(units))
         GC.@preserve user units begin
-            record = Windows.CREDENTIALW(0, 1, C_NULL, C_NULL, (0, 0), size,
-                Ptr{UInt8}(pointer(units)), 2, 0, C_NULL, C_NULL, pointer(user))
+            record = Windows.CREDENTIALW(0, Windows.GENERIC, C_NULL, C_NULL, (0, 0), size,
+                Ptr{UInt8}(pointer(units)), Windows.LOCAL_MACHINE, 0, C_NULL, C_NULL, pointer(user))
             owned = Ref(record)
             released = Ref(0)
             GC.@preserve owned begin
                 ptr = Base.unsafe_convert(Ptr{Windows.CREDENTIALW}, owned)
-                consume() = Windows.consume_record(ptr, "service", nothing, _ -> released[] += 1)
+                function consume()
+                    username, bytes = Windows.consume_record(ptr, :read, _ -> released[] += 1) do r, name
+                        return name, Windows.secret_bytes(r)
+                    end
+                    return Keyring.decoded("service", username, bytes)
+                end
                 f(consume)
                 @test released[] == 1
             end

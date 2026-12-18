@@ -1,34 +1,39 @@
-function with_windows_target(f)
+function with_windows_target(f, accounts...)
     target = "Keyring.jl-tests-" * string(rand(UInt128), base=16)
     isnothing(get_credential(target)) || error("Refusing to overwrite an existing fixture")
     try
         f(target)
     finally
-        ok = ccall((:CredDeleteW, "advapi32"), stdcall, Cint,
-                   (Cwstring, UInt32, UInt32), target, 1, 0)
-        if iszero(ok)
-            status = ccall((:GetLastError, "kernel32"), stdcall, UInt32, ())
-            status == 1168 || error("Fixture cleanup failed (status $status)")
+        for username in accounts
+            delete_credential(target, username)
         end
     end
 end
 
 @testset "Windows Credential Manager" begin
-    with_windows_target() do target
+    with_windows_target("fixture-\"α\"", "alice", "bob") do target
         test_contract(Windows.WindowsCredentialManager(), target)
-        @test_throws CredentialError set_credential(target, "fixture", "a"^1281)
-        @test isequal(get_credential(target).secret, "scoped")
+        set_credential(target, "alice", "original")
+        @test_throws CredentialError set_credential(target, "bob", "a"^1281)
+        @test isequal(get_credential(target).secret, "original")
+        set_credential(uppercase(target), "bob", "replacement")
+        @test get_credential(target).username == "bob"
+        @test isnothing(get_credential(target; username="alice"))
+        @test !delete_credential(target, "alice")
+        @test isequal(get_credential(target; username="bob").secret, "replacement")
+        @test delete_credential(target, "bob")
+        @test isnothing(get_credential(target))
     end
 
     # Interoperate with an independently constructed, NUL-terminated legacy blob.
-    with_windows_target() do target
+    with_windows_target("fixture") do target
         name = Base.cwstring(target)
         account = Base.cwstring("fixture")
         data = Base.cwstring("legacy-🔑")
         try
             GC.@preserve name account data begin
-                record = Windows.CREDENTIALW(0, 1, pointer(name), C_NULL, (0, 0),
-                    sizeof(data), Ptr{UInt8}(pointer(data)), 2, 0, C_NULL, C_NULL, pointer(account))
+                record = Windows.CREDENTIALW(0, Windows.GENERIC, pointer(name), C_NULL, (0, 0),
+                    sizeof(data), Ptr{UInt8}(pointer(data)), Windows.LOCAL_MACHINE, 0, C_NULL, C_NULL, pointer(account))
                 ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
                            (Ref{Windows.CREDENTIALW}, UInt32), record, 0)
                 @test !iszero(ok)
