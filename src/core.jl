@@ -57,10 +57,8 @@ function Base.showerror(io::IO, err::CredentialError)
     print(io, ")")
 end
 
-function check_status(reasons, operation, code)
-    iszero(code) && return nothing
-    throw(CredentialError(operation, get(reasons, code, :native), code))
-end
+native_error(reasons, operation, code) =
+    CredentialError(operation, get(reasons, code, :native), code)
 
 function identifier(value::AbstractString)
     text = String(value)

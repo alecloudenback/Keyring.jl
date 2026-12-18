@@ -120,19 +120,16 @@ end
 end
 
 @testset "Native status translation" begin
-    for (table, code, reason) in (
-        (Windows.STATUS_REASONS, UInt32(5), :denied),
-        (Windows.STATUS_REASONS, UInt32(1223), :cancelled),
-        (Windows.STATUS_REASONS, UInt32(1312), :unavailable),
-        (Mac.STATUS_REASONS, -128, :cancelled),
-        (Mac.STATUS_REASONS, -25293, :denied),
-        (Mac.STATUS_REASONS, -25308, :interaction_required),
-        (Mac.STATUS_REASONS, -25299, :conflict),
-        (Mac.STATUS_REASONS, -25307, :unavailable),
-        (Mac.STATUS_REASONS, -50, :native),
-    )
-        @test isnothing(Keyring.check_status(table, :read, 0))
-        @test_throws CredentialError(:delete, reason, code) Keyring.check_status(table, :delete, code)
+    for operation in (:read, :write, :delete)
+        @test_throws CredentialError(operation, :native, 0) Windows.throw_failure(operation, UInt32(0))
+    end
+    for (code, reason) in ((5, :denied), (1223, :cancelled), (1312, :unavailable))
+        @test_throws CredentialError(:write, reason, code) Windows.throw_failure(:write, UInt32(code))
+    end
+    @test isnothing(Mac.check_status(:read, 0))
+    for (code, reason) in ((-128, :cancelled), (-25293, :denied), (-25308, :interaction_required),
+                           (-25299, :conflict), (-25307, :unavailable), (-50, :native))
+        @test_throws CredentialError(:delete, reason, code) Mac.check_status(:delete, code)
     end
     for operation in (:open, :read, :convert)
         @test_throws CredentialError(operation, :unavailable) Mac.own!(Mac.CFRef[], C_NULL, operation)
