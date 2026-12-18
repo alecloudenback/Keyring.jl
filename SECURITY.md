@@ -19,6 +19,15 @@ String inputs and the string returned by `get_credential` cannot be wiped.
 Display masking does not protect against field access, inspection or serialization.
 Avoid secrets in source code, terminal history, process arguments and logs.
 
+## macOS
+
+Keyring uses Security.framework directly and the current default file-based
+keychain. It does not search other keychains, opt into synchronization or switch
+to a different store on failure. Existing entries in other keychains remain
+there. Access policies apply to the Julia host executable. The data protection
+keychain requires host entitlements that a Julia package cannot supply. See
+[Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains).
+
 ## Tests
 
 Ordinary tests use synthetic records and never access the OS store. Set
