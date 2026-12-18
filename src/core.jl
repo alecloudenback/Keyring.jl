@@ -22,7 +22,7 @@ end
     get_credential(target::AbstractString)
     get_credential(store::AbstractCredentialStore, target::AbstractString)
 
-Returns either a [Credential](@ref) or `Some(nothing)` if the credential is not found.
+Returns either a [`Credential`](@ref) or `nothing` if the credential is not found.
 
 If not given, `store` defaults to the value of [`DEFAULT_CREDENTIAL_STORE`](@ref).
 

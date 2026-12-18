@@ -17,7 +17,9 @@ makedocs(;
     ],
 )
 
-deploydocs(;
-    repo="github.com/alecloudenback/Keyring.jl",
-    devbranch="main",
-)
+if get(ENV, "KEYRING_DEPLOY", "") == "true"
+    deploydocs(;
+        repo="github.com/alecloudenback/Keyring.jl",
+        devbranch="main",
+    )
+end
