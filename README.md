@@ -8,16 +8,23 @@ Keyring stores passwords and API tokens in Windows Credential Manager or macOS
 Keychain. Your Julia script can retrieve them later, even after you restart Julia.
 Keyring requires Julia 1.10 or later and has no runtime package dependencies.
 
-## Example for Keyring 2.0
+## Save and use a GitHub token
 
 Suppose a Julia script needs a GitHub token. You can save the token once and
-keep it out of the script and your REPL history. These examples use the 2.0
-API on the main branch.
+keep it out of the script and your REPL history.
 
 ### 1. Save the token once
 
-Run this in a Julia terminal. Paste the token at the hidden prompt.
-Replace `alice` with your GitHub username throughout the example.
+Run this in the Julia REPL. Replace `alice` with your GitHub username throughout
+the example. Leave `"GitHub token"` as written. It’s the prompt Julia displays.
+
+`Base.getpass` is built into Julia. When you see `GitHub token:`, paste your
+token and press Enter. Julia puts your input in a temporary `Base.SecretBuffer`
+and assigns it to `token`.
+
+On Windows, [Julia warns](https://github.com/JuliaLang/julia/blob/v1.10.0/base/util.jl#L257-L265)
+that the terminal may show what you type. Use `Base.winprompt` for a graphical
+password prompt if you need to hide your input.
 
 ```julia
 using Keyring
@@ -30,12 +37,12 @@ finally
 end
 ```
 
-The first argument is a name you choose for the stored credential. The second
-identifies the account. Use the same pair when you look it up later.
+Keyring’s `set_credential` saves the token in the OS credential store. Its first
+two arguments are a name you choose and the account it belongs to. Use the same
+pair to retrieve it later.
 
-`Base.getpass` reads the token without displaying it. The `finally` block runs
-even if saving fails. `Base.shred!` clears the temporary buffer in Julia and
-leaves the saved entry in the OS store.
+Julia runs the `finally` block even if saving fails. `Base.shred!` clears the
+temporary buffer in Julia and leaves the saved entry in the OS store.
 
 ### 2. Use it from a new Julia session
 
