@@ -1,22 +1,13 @@
 using Keyring
 using Test
 
-@testset "Keyring.jl defaults" begin
-    # this should work on any system
-    set_credential("test", "un", "pw")
-
-    c = get_credential("test")
-
-    @test c.target == "test"
-    @test c.username == "un"
-    @test c.secret == "pw"
-
-    # non-existent credential
-
-    c = get_credential("non-existent")
-    # @test c == Some(nothing)
-
-
+@testset "Credential display" begin
+    credential = Keyring.Credential("service", "account", "dummy-marker")
+    @test !occursin("dummy-marker", repr(credential))
+    @test !occursin("dummy-marker", repr("text/plain", credential))
 end
 
-include("Windows.jl")
+# Only opt in on a disposable profile. Never use a developer's default store in Pkg.test().
+if Sys.iswindows() && get(ENV, "KEYRING_NATIVE_TESTS", "") == "true"
+    include("Windows.jl")
+end
