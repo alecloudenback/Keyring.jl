@@ -1,87 +1,117 @@
 module Windows
-import ..AbstractCredential
-import ..AbstractCredentialStore
-import ..Credential
-import ..get_credential, ..set_credential
 
-const CRED_TYPE_GENERIC = 0x01
-const CRED_PERSIST_LOCAL_MACHINE = 0x02
+import ..Keyring: AbstractCredentialStore, CredentialError, decoded, read_credential, write_credential
+
+const GENERIC = UInt32(1)
+const LOCAL_MACHINE = UInt32(2)
+const MAX_BLOB_BYTES = 2560
+const NOT_FOUND = 1168
 
 """
-    WindowsCredentialManager <: AbstractCredentialStore
-
-This interacts with the Windows Credential Manager via the `advapi32.dll` (Advanced Windows 32 Base API) library available on Windows systems.
+Windows Credential Manager, using a case-insensitive generic target. The account
+is metadata. Writes replace that target and persist for this user on this machine.
 """
-struct WindowsCredentialManager <: AbstractCredentialStore end
+struct WindowsCredentialManager <: AbstractCredentialStore
+    function WindowsCredentialManager()
+        Sys.iswindows() || throw(CredentialError(:open, :unsupported))
+        new()
+    end
+end
 
-struct WindowsCredentialManagerCredential <: AbstractCredential
+# Private CREDENTIALW layout. FILETIME consists of two DWORDs.
+struct CREDENTIALW
     flags::UInt32
     type::UInt32
-    target_name::Ptr{Cwchar_t}
-    comment::Ptr{Cwchar_t}
-    last_written::UInt64
-    credential_blob_size::UInt32
-    credential_blob::Ptr{UInt8}
+    target::Ptr{UInt16}
+    comment::Ptr{UInt16}
+    last_written::NTuple{2,UInt32}
+    size::UInt32
+    blob::Ptr{UInt8}
     persist::UInt32
     attribute_count::UInt32
     attributes::Ptr{Cvoid}
-    target_alias::Ptr{Cwchar_t}
-    user_name::Ptr{Cwchar_t}
+    alias::Ptr{UInt16}
+    username::Ptr{UInt16}
 end
 
-function set_credential(store::WindowsCredentialManager, target::AbstractString, username::AbstractString, password::AbstractString)
-    target_name = Base.unsafe_convert(Ptr{Cwchar_t}, Base.cwstring(target))
-    username_ptr = Base.unsafe_convert(Ptr{Cwchar_t}, Base.cwstring(username))
-    password_ptr = Base.unsafe_convert(Ptr{Cwchar_t}, Base.cwstring(password))
-    password_size = (length(password) + 1) * sizeof(Cwchar_t)
+function failure(operation, code)
+    reason = code == 5 ? :denied :
+             code == 1223 ? :cancelled :
+             code == 1312 ? :unavailable : :native
+    return CredentialError(operation, reason, code)
+end
 
-    cred = WindowsCredentialManagerCredential(
-        0, CRED_TYPE_GENERIC, target_name, C_NULL, 0, password_size,
-        Base.unsafe_convert(Ptr{UInt8}, password_ptr), CRED_PERSIST_LOCAL_MACHINE, 0, C_NULL, C_NULL,
-        username_ptr
-    )
-
-    result = ccall(
-        (:CredWriteW, "advapi32"), UInt32,
-        (Ptr{WindowsCredentialManagerCredential}, UInt32),
-        Ref(cred), 0
-    )
-
-    return if result == 0
-        error("CredWrite failed with error code: $(ccall(:GetLastError, stdcall, UInt32, ()))")
+# Only the identifiers are C strings. Generic data is length-delimited UTF-16LE.
+function with_record(f, target, username, bytes)
+    names = push!(transcode(UInt16, target), 0)
+    users = push!(transcode(UInt16, username), 0)
+    secret = transcode(UInt16, bytes)
+    try
+        sizeof(secret) <= MAX_BLOB_BYTES || throw(CredentialError(:write, :too_large))
+        GC.@preserve names users secret begin
+            blob = isempty(secret) ? C_NULL : Ptr{UInt8}(pointer(secret))
+            record = CREDENTIALW(0, GENERIC, pointer(names), C_NULL, (0, 0),
+                                 sizeof(secret), blob, LOCAL_MACHINE, 0, C_NULL,
+                                 C_NULL, pointer(users))
+            return f(record)
+        end
+    finally
+        Base.securezero!(secret)
     end
 end
 
-function get_credential(store::WindowsCredentialManager, target::AbstractString)
-    target_name = Base.cwstring(target)
-    cred_ptr = Ref{Ptr{WindowsCredentialManagerCredential}}()
-
-    result = ccall(
-        (:CredReadW, "advapi32"), UInt32,
-        (Ptr{Cwchar_t}, UInt32, UInt32, Ref{Ptr{WindowsCredentialManagerCredential}}),
-        target_name, CRED_TYPE_GENERIC, 0, cred_ptr
-    )
-
-    if result == 0
-        error_code = ccall(:GetLastError, stdcall, UInt32, ())
-        if error_code == 1168
-            return Some(nothing)
-        else
-            error("CredRead failed with error code: $error_code")
+function write_credential(::WindowsCredentialManager, target, username, bytes)
+    with_record(target, username, bytes) do record
+        ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
+                   (Ref{CREDENTIALW}, UInt32), record, 0)
+        if iszero(ok)
+            code = ccall((:GetLastError, "kernel32"), stdcall, UInt32, ())
+            throw(failure(:write, code))
         end
     end
-
-    cred = unsafe_load(cred_ptr[])
-    password_len = cred.credential_blob_size ÷ sizeof(Cwchar_t)
-    password = unsafe_string(convert(Ptr{Cwchar_t}, cred.credential_blob), password_len)
-    username_len = ccall(:wcslen, Csize_t, (Ptr{Cwchar_t},), cred.user_name) + 1
-    username = unsafe_string(convert(Ptr{Cwchar_t}, cred.user_name), username_len)
-
-    credential = Credential(rstrip(target, '\0'), rstrip(username, '\0'), rstrip(password, '\0'))
-
-    # Free the memory allocated by CredRead
-    ccall((:CredFree, "advapi32"), Cvoid, (Ptr{Cvoid},), cred_ptr[])
-
-    return credential
 end
+
+function decode_record(record, target, account)
+    n = Int(record.size)
+    if record.type != GENERIC || record.username == C_NULL || isodd(n) ||
+       n > MAX_BLOB_BYTES || (n > 0 && record.blob == C_NULL)
+        throw(CredentialError(:read, :malformed))
+    end
+    # CRED_MAX_USERNAME_LENGTH is 513 UTF-16 units, plus a terminator.
+    stop = findfirst(i -> iszero(unsafe_load(record.username, i)), 1:514)
+    isnothing(stop) && throw(CredentialError(:read, :malformed))
+    username = unsafe_string(record.username, stop - 1)
+    isvalid(username) || throw(CredentialError(:read, :malformed))
+    isnothing(account) || account == username || return nothing
+    n == 0 && return decoded(target, username, UInt8[])
+    units = unsafe_wrap(Vector{UInt16}, Ptr{UInt16}(record.blob), n ÷ 2)
+    # Version 1 included a terminator. Accept exactly one.
+    count = length(units) - iszero(last(units))
+    return decoded(target, username, transcode(UInt8, view(units, 1:count)))
+end
+
+free_record(ptr) = ccall((:CredFree, "advapi32"), stdcall, Cvoid, (Ptr{Cvoid},), ptr)
+
+function consume_record(ptr, target, account, release=free_record)
+    ptr == C_NULL && throw(CredentialError(:read, :malformed))
+    try
+        return decode_record(unsafe_load(ptr), target, account)
+    finally
+        release(ptr)
+    end
+end
+
+function read_credential(::WindowsCredentialManager, target, account)
+    result = Ref{Ptr{CREDENTIALW}}(C_NULL)
+    ok = ccall((:CredReadW, "advapi32"), stdcall, Cint,
+               (Cwstring, UInt32, UInt32, Ref{Ptr{CREDENTIALW}}),
+               target, GENERIC, 0, result)
+    if iszero(ok)
+        code = ccall((:GetLastError, "kernel32"), stdcall, UInt32, ())
+        code == NOT_FOUND && return nothing
+        throw(failure(:read, code))
+    end
+    return consume_record(result[], target, account)
+end
+
 end

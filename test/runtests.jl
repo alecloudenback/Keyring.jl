@@ -1,22 +1,9 @@
 using Keyring
 using Test
 
-@testset "Keyring.jl defaults" begin
-    # this should work on any system
-    set_credential("test", "un", "pw")
+include("contract.jl")
+include("windows_buffers.jl")
 
-    c = get_credential("test")
-
-    @test c.target == "test"
-    @test c.username == "un"
-    @test c.secret == "pw"
-
-    # non-existent credential
-
-    c = get_credential("non-existent")
-    @test c == Some(nothing)
-
-
+if Sys.iswindows() && get(ENV, "KEYRING_NATIVE_TESTS", "") == "true"
+    include("Windows.jl")
 end
-
-include("Windows.jl")
