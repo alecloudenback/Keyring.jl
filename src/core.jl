@@ -112,7 +112,8 @@ function set_credential(store::AbstractCredentialStore, target::AbstractString,
     bytes = secret_bytes(secret)
     try
         valid_secret(bytes) || throw(CredentialError(:validate, :invalid_secret))
-        write_credential(store, service, account, bytes)
+        result = write_credential(store, service, account, bytes)
+        isnothing(result) || throw(CredentialError(:write, :unexpected_result))
         return nothing
     finally
         Base.securezero!(bytes)
@@ -123,9 +124,13 @@ secret_bytes(secret::AbstractString) = Vector{UInt8}(codeunits(String(secret)))
 
 function secret_bytes(secret::Base.SecretBuffer)
     pos = position(secret)
+    bytes = Vector{UInt8}(undef, pos + bytesavailable(secret))
     try
         seekstart(secret)
-        return read!(secret, Vector{UInt8}(undef, bytesavailable(secret)))
+        return read!(secret, bytes)
+    catch
+        Base.securezero!(bytes)
+        rethrow()
     finally
         seek(secret, pos)
     end

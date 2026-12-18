@@ -8,6 +8,7 @@ function Keyring.write_credential(store::FixtureStore, target, username, bytes)
     store.last_write = bytes
     isnothing(store.failure) || throw(CredentialError(:write, store.failure))
     store.record = (target, username, copy(bytes))
+    return nothing
 end
 
 function Keyring.read_credential(store::FixtureStore, target, username)
@@ -97,4 +98,34 @@ end
     @test err isa CredentialError
     @test !occursin("marker", sprint(showerror, err))
     @test !occursin("marker", repr(err))
+end
+
+# A backend must signal failure by throwing. A stray false used to look like success.
+struct UnexpectedResult <: Keyring.AbstractCredentialStore end
+Keyring.write_credential(::UnexpectedResult, target, username, bytes) = false
+
+@testset "Diagnostics never contain credential values" begin
+    @test_throws CredentialError set_credential(UnexpectedResult(), "s", "u", "marker")
+    mktemp() do _, output
+        logs, _ = Test.collect_test_logs(; min_level=Base.CoreLogging.Debug) do
+            redirect_stdio(stdout=output, stderr=output) do
+                store = FixtureStore(nothing, nothing, UInt8[])
+                for failure in (nothing, :denied, :cancelled)
+                    store.failure = failure
+                    for value in ("marker", "marker\0")
+                        try
+                            set_credential(store, "marker-target", "marker-user", value)
+                            show(stdout, get_credential(store, "marker-target"))
+                        catch err
+                            err isa CredentialError || rethrow()
+                            showerror(stderr, err)
+                        end
+                    end
+                end
+            end
+        end
+        seekstart(output)
+        @test !occursin("marker", read(output, String))
+        @test !occursin("marker", repr(logs))
+    end
 end
