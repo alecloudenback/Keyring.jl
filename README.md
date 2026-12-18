@@ -40,6 +40,12 @@ The buffer is wiped on callback exit. Avoid returning or printing secrets.
   credential. The username is metadata. Secrets persist across logins for the
   same user on this computer. Remove entries in Credential Manager under Windows
   Credentials, Generic Credentials.
+- macOS Keychain. The default file-based keychain is selected for each operation.
+  The service and username together identify a generic password. A new username
+  creates a separate account. Supply `username` on reads when several accounts
+  share a service. Otherwise the lookup throws a `CredentialError` with reason
+  `:ambiguous`. Remove a specific entry with
+  `Mac.delete_credential(Mac.MacCredentialManager(), target, username)`.
 
 ## Migrating to 2.0
 
