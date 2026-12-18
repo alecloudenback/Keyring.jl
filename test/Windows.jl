@@ -15,10 +15,27 @@ end
 
 @testset "Windows Credential Manager" begin
     with_windows_target() do target
-        set_credential(target, "fixture", "dummy-marker")
-        credential = get_credential(target)
-        @test credential.target == target
-        @test credential.username == "fixture"
-        @test isequal(credential.secret, "dummy-marker")
+        test_contract(Windows.WindowsCredentialManager(), target)
+        @test_throws CredentialError set_credential(target, "fixture", "a"^1281)
+        @test isequal(get_credential(target).secret, "scoped")
+    end
+
+    # Interoperate with an independently constructed, NUL-terminated legacy blob.
+    with_windows_target() do target
+        name = Base.cwstring(target)
+        account = Base.cwstring("fixture")
+        data = Base.cwstring("legacy-🔑")
+        try
+            GC.@preserve name account data begin
+                record = Windows.CREDENTIALW(0, 1, pointer(name), C_NULL, (0, 0),
+                    sizeof(data), Ptr{UInt8}(pointer(data)), 2, 0, C_NULL, C_NULL, pointer(account))
+                ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
+                           (Ref{Windows.CREDENTIALW}, UInt32), record, 0)
+                @test !iszero(ok)
+            end
+        finally
+            Base.securezero!(data)
+        end
+        @test isequal(get_credential(target).secret, "legacy-🔑")
     end
 end
