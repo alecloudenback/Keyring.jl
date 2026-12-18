@@ -5,7 +5,8 @@
             GC.gc()
             @test record.size == sizeof(transcode(UInt16, text))
             @test unsafe_string(record.target, 7) == "service"
-            c = Keyring.decoded("service", Windows.account_name(record, :read), Windows.secret_bytes(record))
+            name = Windows.wide_identifier(record.username, Windows.MAX_USERNAME_LENGTH, :read)
+            c = Keyring.decoded("service", name, Windows.secret_bytes(record))
             try
                 @test c.username == "user"
                 @test isequal(read(c.secret, String), text)

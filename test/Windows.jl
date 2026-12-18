@@ -22,8 +22,16 @@ end
         @test isnothing(get_credential(target; username="alice"))
         @test !delete_credential(target, "alice")
         @test isequal(get_credential(target; username="bob").secret, "replacement")
+        @test delete_credential(uppercase(target), "bob")
+        @test isnothing(get_credential(target))
+
+        # Case-only changes must not leave the previous account behind.
+        set_credential(target, "alice", "old")
+        set_credential(uppercase(target), "bob", "new")
+        @test get_credential(target).username == "bob"
         @test delete_credential(target, "bob")
         @test isnothing(get_credential(target))
+        @test isnothing(get_credential(uppercase(target)))
     end
 
     # Interoperate with an independently constructed, NUL-terminated legacy blob.

@@ -7,6 +7,8 @@ const GENERIC = UInt32(1)
 const LOCAL_MACHINE = UInt32(2)
 const MAX_BLOB_BYTES = 2560
 const NOT_FOUND = 1168
+const MAX_USERNAME_LENGTH = 513
+const MAX_TARGET_LENGTH = 32767
 
 """
 Windows Credential Manager, using a case-insensitive generic target. The account
@@ -64,8 +66,13 @@ function with_record(f, target, username, bytes)
 end
 
 function write_credential(::WindowsCredentialManager, target, username, bytes)
-    with_record(target, username, bytes) do record
-        lock(mutation_lock) do
+    lock(mutation_lock) do
+        # Reads ignore case, but writing a differently cased name can leave
+        # two records behind. Reuse the spelling returned by Windows.
+        existing = with_stored_record(target, :write) do record, _
+            wide_identifier(record.target, MAX_TARGET_LENGTH, :write)
+        end
+        with_record(something(existing, target), username, bytes) do record
             ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
                        (Ref{CREDENTIALW}, UInt32), record, 0)
             iszero(ok) && check_status(STATUS_REASONS, :write, Libc.GetLastError())
@@ -74,16 +81,13 @@ function write_credential(::WindowsCredentialManager, target, username, bytes)
     return nothing
 end
 
-function account_name(record, operation)
-    if record.type != GENERIC || record.username == C_NULL
-        throw(CredentialError(operation, :malformed))
-    end
-    # CRED_MAX_USERNAME_LENGTH is 513 UTF-16 units, plus a terminator.
-    stop = findfirst(i -> iszero(unsafe_load(record.username, i)), 1:514)
+function wide_identifier(ptr, limit, operation)
+    ptr == C_NULL && throw(CredentialError(operation, :malformed))
+    stop = findfirst(i -> iszero(unsafe_load(ptr, i)), 1:(limit + 1))
     isnothing(stop) && throw(CredentialError(operation, :malformed))
-    username = unsafe_string(record.username, stop - 1)
-    isvalid(username) || throw(CredentialError(operation, :malformed))
-    return username
+    text = unsafe_string(ptr, stop - 1)
+    isvalid(text) || throw(CredentialError(operation, :malformed))
+    return text
 end
 
 function secret_bytes(record)
@@ -104,7 +108,8 @@ function consume_record(f, ptr, operation, release=free_record)
     ptr == C_NULL && throw(CredentialError(operation, :malformed))
     try
         record = unsafe_load(ptr)
-        return f(record, account_name(record, operation))
+        record.type == GENERIC || throw(CredentialError(operation, :malformed))
+        return f(record, wide_identifier(record.username, MAX_USERNAME_LENGTH, operation))
     finally
         release(ptr)
     end
@@ -133,12 +138,13 @@ end
 function remove_credential(::WindowsCredentialManager, target, account)
     lock(mutation_lock) do
         # CredDeleteW only accepts a target and type. Avoid decoding the secret.
-        username = with_stored_record(target, :delete) do _, username
-            username
+        existing = with_stored_record(target, :delete) do record, username
+            username == account || return nothing
+            return wide_identifier(record.target, MAX_TARGET_LENGTH, :delete)
         end
-        username == account || return false
+        isnothing(existing) && return false
         ok = ccall((:CredDeleteW, "advapi32"), stdcall, Cint,
-                   (Cwstring, UInt32, UInt32), target, GENERIC, 0)
+                   (Cwstring, UInt32, UInt32), existing, GENERIC, 0)
         if iszero(ok)
             code = Libc.GetLastError()
             code == NOT_FOUND && return false
