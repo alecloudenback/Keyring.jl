@@ -1,29 +1,14 @@
 module Keyring
 
+export get_credential, set_credential, with_credential, CredentialError, Windows
+
 include("core.jl")
 include("Windows.jl")
 
-"""
-    DEFAULT_CREDENTIAL_STORE()::T<:AbstractCredentialStore
-
-Returns the default credential store for the current system.
-
-- Windows: [`Windows.WindowsCredentialManager`](@ref)
-- macOS: TBD
-- Linux: TBD
-
-"""
-DEFAULT_CREDENTIAL_STORE() =
-    if Sys.islinux()
-        # TODO
-    elseif Sys.isapple()
-        # TODO
-    elseif Sys.iswindows()
-        Windows.WindowsCredentialManager()
-    end
-# Write your package code here.
-
-export get_credential, get_password, set_credential, set_password,
-    Windows
+"""Return the native store or throw a `CredentialError` on unsupported platforms."""
+function DEFAULT_CREDENTIAL_STORE()
+    Sys.iswindows() && return Windows.WindowsCredentialManager()
+    throw(CredentialError(:open, :unsupported))
+end
 
 end
