@@ -5,7 +5,7 @@
 [![Build Status](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml?query=branch%3Amain)
 
 Store credentials in the operating system's credential store. Keyring has no runtime
-package dependencies. Use an application-specific target to avoid collisions.
+package dependencies and requires Julia 1.10 or later. Use an application-specific target to avoid collisions.
 
 ## Quickstart
 
