@@ -1,6 +1,5 @@
 # Keyring
 
-[![Stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://alecloudenback.github.io/Keyring.jl/stable/)
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://alecloudenback.github.io/Keyring.jl/dev/)
 [![Build Status](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml?query=branch%3Amain)
 
@@ -133,9 +132,11 @@ throw `CredentialError` with reason `:too_large`.
 
 ### Entries saved by other Windows programs
 
-On Windows the default store only sees entries that Keyring 2 saved. To work
-with a generic credential that another program saved under a plain target name,
-pass the plain store as the first argument.
+On Windows the default store only sees entries that Keyring 2 saved. For a
+plain target name, pass the plain store as the first argument. Use it only
+when the other program stores the secret as UTF-16LE text, as Keyring 1 did.
+[Windows lets each program choose its own format](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw#members).
+Reading another format can return the wrong secret without an error.
 
 ```julia
 plain = Keyring.Windows.PlainCredentialManager()
