@@ -117,15 +117,19 @@ This is usual over SSH and in containers.
 
 Entries appear in your password manager as `Keyring.jl: <target> (<username>)`.
 The service may ask you to unlock your keyring. If an entry stays locked, calls
-throw with reason `:interaction_required`. If a save or deletion did not take
-effect, for example because you dismissed a prompt, the call throws with reason
-`:cancelled`.
+throw with reason `:interaction_required`. If you dismiss a prompt, the save or
+deletion fails, in most cases with reason `:cancelled`. Dismissing the prompt
+that creates your first keyring fails with reason `:native`.
 
 New entries go to the default collection. If you later change the default,
 Keyring keeps updating an existing entry where it is. Should the same pair ever
-exist in two unlocked collections, reading or saving it throws with reason
-`:malformed`. `delete_credential` removes them one at a time, after which you
-can save the pair again.
+exist in two collections, reading or saving it throws with reason `:malformed`.
+One call to `delete_credential` removes every copy, after which you can save the
+pair again. If removing a copy fails, the call throws and the copies already
+removed stay removed.
+
+If the service restarts while Julia is running, the next call can fail with
+reason `:native` or `:unavailable`. Keyring then reconnects, so try the call again.
 
 ### Entries saved by other programs
 

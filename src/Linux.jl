@@ -18,15 +18,19 @@ const REASONS = Dict(
     (:io, 36) => :native,                   # G_IO_ERROR_DBUS_ERROR, from a reachable service
     (:dbus, 9) => :denied,                  # G_DBUS_ERROR_ACCESS_DENIED
     (:dbus, 10) => :denied,                 # G_DBUS_ERROR_AUTH_FAILED
-    (:dbus, 2) => :unavailable,             # G_DBUS_ERROR_SERVICE_UNKNOWN
-    (:dbus, 3) => :unavailable,             # G_DBUS_ERROR_NAME_HAS_NO_OWNER
-    (:dbus, 4) => :unavailable,             # G_DBUS_ERROR_NO_REPLY
-    (:dbus, 11) => :unavailable,            # G_DBUS_ERROR_NO_SERVER
-    (:dbus, 15) => :unavailable,            # G_DBUS_ERROR_DISCONNECTED
 )
 
+# G_DBUS_ERROR codes for a service that is absent, silent or failed to start:
+# SERVICE_UNKNOWN, NAME_HAS_NO_OWNER, NO_REPLY, NO_SERVER, TIMEOUT, DISCONNECTED,
+# TIMED_OUT and the twelve SPAWN codes.
+const UNREACHABLE = (2, 3, 4, 11, 12, 15, 20, 23:34...)
+
 # Other GIO failures mean the bus could not be reached.
-reason(domain, code) = get(REASONS, (domain, Int(code)), domain == :io ? :unavailable : :native)
+function reason(domain, code)
+    get(REASONS, (domain, Int(code))) do
+        domain == :io || (domain == :dbus && code in UNREACHABLE) ? :unavailable : :native
+    end
+end
 
 # Hold one loader reference for the life of the process.
 const loaded = Ref(false)
@@ -131,6 +135,14 @@ function with_service(f)
         service == C_NULL && throw(CredentialError(:open, :unavailable))
         try
             return f(service)
+        catch err
+            # libsecret keeps this proxy and its session for the life of the
+            # process, and without a running main loop it never learns that the
+            # service restarted. Drop them after a failure that a dead session
+            # explains, so the next operation connects afresh.
+            err isa CredentialError && err.reason in (:unavailable, :native) &&
+                ccall((:secret_service_disconnect, libsecret), Cvoid, ())
+            rethrow()
         finally
             ccall((:g_object_unref, libgobject), Cvoid, (Ptr{Cvoid},), service)
         end

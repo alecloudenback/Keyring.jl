@@ -3,7 +3,10 @@
                                    (:io, 19, :cancelled), (:io, 14, :denied), (:io, 0, :unavailable),
                                    (:io, 36, :native),
                                    (:dbus, 9, :denied), (:dbus, 2, :unavailable), (:dbus, 19, :native),
-                                   (:other, 2, :native))
+                                   (:dbus, 12, :unavailable), (:dbus, 20, :unavailable),
+                                   (:dbus, 23, :unavailable), (:dbus, 34, :unavailable),
+                                   (:dbus, 22, :native), (:dbus, 35, :native),
+                                   (:secret, 3, :native), (:other, 2, :native))
         @test Linux.reason(domain, Cint(code)) == reason
     end
 
@@ -58,6 +61,27 @@ if Sys.islinux() && get(ENV, "KEYRING_NATIVE_TESTS", "") == "true"
             finally
                 run(ignorestatus(`$tool clear target $target username alice`))
                 cleanup(store, target)
+            end
+
+            # The same pair in two collections, as after a change of default.
+            # GNOME Keyring always has a session collection beside the default.
+            ours = `xdg:schema $(Linux.SCHEMA) target $target username bob`
+            session = "/org/freedesktop/secrets/collection/session"
+            save(secret, place...) = run(pipeline(`$tool store --label=copy $place $ours`;
+                                                  stdin=IOBuffer(secret)))
+            try
+                save("elsewhere", "--collection=$session")
+                @test isequal(get_credential(target, "bob").secret, "elsewhere")
+                set_credential(target, "bob", "updated")
+                @test isequal(get_credential(target, "bob").secret, "updated")
+                save("second")
+                @test_throws CredentialError(:read, :malformed) get_credential(target, "bob")
+                @test_throws CredentialError(:write, :malformed) set_credential(target, "bob", "third")
+                @test delete_credential(target, "bob")
+                @test isnothing(get_credential(target, "bob"))
+                @test !success(`$tool lookup $ours`)
+            finally
+                run(ignorestatus(`$tool clear $ours`))
             end
         end
     end
