@@ -84,5 +84,44 @@ if Sys.islinux() && get(ENV, "KEYRING_NATIVE_TESTS", "") == "true"
                 run(ignorestatus(`$tool clear $ours`))
             end
         end
+
+        # A restarted service forgets the session that libsecret caches. A call
+        # may then fail once, and the next must work. Only CI asks for this,
+        # because it stops the keyring daemon and starts another.
+        if get(ENV, "KEYRING_RESTART_TESTS", "") == "true"
+            bus = `gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus`
+            ask(method) = read(pipeline(
+                ignorestatus(`$bus --method org.freedesktop.DBus.$method org.freedesktop.secrets`);
+                stderr=devnull), String)
+            owned() = !isempty(ask("GetNameOwner"))
+            try
+                set_credential(target, "carol", "kept")
+                pid = parse(Int, match(r"uint32 (\d+)", ask("GetConnectionUnixProcessID"))[1])
+                run(`kill $pid`)
+                @test timedwait(!owned, 30) == :ok
+                run(pipeline(`gnome-keyring-daemon --unlock --components=secrets`;
+                             stdin=IOBuffer("disposable\n"), stdout=devnull))
+                @test timedwait(owned, 30) == :ok
+
+                failures = 0
+                found = nothing
+                for _ in 1:3
+                    try
+                        found = get_credential(target, "carol")
+                        break
+                    catch err
+                        err isa CredentialError && err.reason in (:native, :unavailable) || rethrow()
+                        failures += 1
+                    end
+                end
+                @info "Calls that failed after the service restarted" failures
+                @test failures <= 1
+                @test !isnothing(found) && isequal(found.secret, "kept")
+                set_credential(target, "carol", "again")
+                @test isequal(get_credential(target, "carol").secret, "again")
+            finally
+                delete_credential(target, "carol")
+            end
+        end
     end
 end

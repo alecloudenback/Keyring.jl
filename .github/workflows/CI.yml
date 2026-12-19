@@ -42,8 +42,10 @@ jobs:
       # Start a private session bus and a GNOME Keyring with a throwaway password.
       - name: Test against a disposable Secret Service
         if: runner.os == 'Linux'
+        timeout-minutes: 15
         env:
           KEYRING_NATIVE_TESTS: 'true'
+          KEYRING_RESTART_TESTS: 'true'
         run: |
           dbus-run-session -- bash -euo pipefail -c '
             echo "disposable" | gnome-keyring-daemon --unlock --components=secrets
