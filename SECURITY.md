@@ -12,12 +12,24 @@ privileges. Use a separate identity or credential broker for untrusted workloads
 Prefer short-lived, narrowly scoped tokens. Choose application-specific targets.
 Namespacing avoids accidental collisions and does not enforce access controls.
 
-Prefer `with_credential` and `Base.getpass`. Wipe caller-owned buffers in
+Prefer `with_credential`. Wipe caller-owned buffers in
 `finally`. Scoped buffers are borrowed for synchronous use. Copies retained
 by callbacks, other libraries, the OS or crash dumps cannot be erased by Keyring.
 String inputs and the string returned by `get_credential` cannot be wiped.
 Display masking does not protect against field access, inspection or serialization.
 Avoid secrets in source code, terminal history, process arguments and logs.
+
+## Secret input
+
+On Julia 1.13 and earlier, as well as 1.14.0-beta1, `Base.getpass` can
+[ignore Backspace and drop non-ASCII characters](https://github.com/JuliaLang/julia/pull/64307). Paste
+ASCII tokens and start over after a typo. Use another input method for non-ASCII
+secrets on affected versions. Keyring rejects invalid UTF-8 with `:invalid_secret`,
+but valid UTF-8 can still represent a different secret from the one you entered.
+
+Julia documents `Base.getpass`, `Base.SecretBuffer`, `Base.shred!` and
+`Base.securezero!`, but these bindings are outside Julia’s
+[public API and compatibility guarantee](https://docs.julialang.org/en/v1/manual/faq/#How-does-Julia-define-its-public-API?).
 
 ## macOS
 

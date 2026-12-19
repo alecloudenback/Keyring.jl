@@ -1,6 +1,6 @@
 module Windows
 
-import ..Keyring: AbstractCredentialStore, CredentialError, check_status,
+import ..Keyring: AbstractCredentialStore, CredentialError, native_error,
                  read_credential, write_credential, remove_credential
 
 const GENERIC = UInt32(1)
@@ -43,11 +43,14 @@ const STATUS_REASONS = Dict(
     1312 => :unavailable,   # ERROR_NO_SUCH_LOGON_SESSION
 )
 
+# A false Win32 result already established failure, even if GetLastError is zero.
+throw_failure(operation, code) = throw(native_error(STATUS_REASONS, operation, code))
+
 # Serialize Keyring writes with the username check and deletion in this process.
 const mutation_lock = ReentrantLock()
 
 # Only the identifiers are C strings. Generic data is length-delimited UTF-16LE.
-function with_record(f, target, username, bytes)
+function with_encoded_write(f, target, username, bytes)
     names = push!(transcode(UInt16, target), 0)
     users = push!(transcode(UInt16, username), 0)
     secret = transcode(UInt16, bytes)
@@ -69,13 +72,13 @@ function write_credential(::WindowsCredentialManager, target, username, bytes)
     lock(mutation_lock) do
         # Reads ignore case, but writing a differently cased name can leave
         # two records behind. Reuse the spelling returned by Windows.
-        existing = with_stored_record(target, :write) do record, _
+        existing = read_native(target, :write) do record
             wide_identifier(record.target, MAX_TARGET_LENGTH, :write)
         end
-        with_record(something(existing, target), username, bytes) do record
+        with_encoded_write(something(existing, target), username, bytes) do record
             ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
                        (Ref{CREDENTIALW}, UInt32), record, 0)
-            iszero(ok) && check_status(STATUS_REASONS, :write, Libc.GetLastError())
+            iszero(ok) && throw_failure(:write, Libc.GetLastError())
         end
     end
     return nothing
@@ -90,7 +93,7 @@ function wide_identifier(ptr, limit, operation)
     return text
 end
 
-function secret_bytes(record)
+function decode_blob(record)
     n = Int(record.size)
     if isodd(n) || n > MAX_BLOB_BYTES || (n > 0 && record.blob == C_NULL)
         throw(CredentialError(:read, :malformed))
@@ -104,18 +107,26 @@ end
 
 free_record(ptr) = ccall((:CredFree, "advapi32"), stdcall, Cvoid, (Ptr{Cvoid},), ptr)
 
-function consume_record(f, ptr, operation, release=free_record)
+function with_owned_record(f, ptr, operation, release=free_record)
     ptr == C_NULL && throw(CredentialError(operation, :malformed))
+    record = unsafe_load(ptr)
     try
-        record = unsafe_load(ptr)
         record.type == GENERIC || throw(CredentialError(operation, :malformed))
-        return f(record, wide_identifier(record.username, MAX_USERNAME_LENGTH, operation))
+        return f(record)
     finally
-        release(ptr)
+        # CredReadW returns one allocation, including the mutable blob. Never
+        # use a corrupt length as a write size, even when decoding failed.
+        try
+            if record.blob != C_NULL && 0 < record.size <= MAX_BLOB_BYTES
+                Base.unsafe_securezero!(record.blob, Int(record.size))
+            end
+        finally
+            release(ptr)
+        end
     end
 end
 
-function with_stored_record(f, target, operation)
+function read_native(f, target, operation)
     result = Ref{Ptr{CREDENTIALW}}(C_NULL)
     ok = ccall((:CredReadW, "advapi32"), stdcall, Cint,
                (Cwstring, UInt32, UInt32, Ref{Ptr{CREDENTIALW}}),
@@ -123,22 +134,25 @@ function with_stored_record(f, target, operation)
     if iszero(ok)
         code = Libc.GetLastError()
         code == NOT_FOUND && return nothing
-        check_status(STATUS_REASONS, operation, code)
+        throw_failure(operation, code)
     end
-    return consume_record(f, result[], operation)
+    return with_owned_record(f, result[], operation)
 end
 
 function read_credential(::WindowsCredentialManager, target, account)
-    with_stored_record(target, :read) do record, username
+    read_native(target, :read) do record
+        username = wide_identifier(record.username, MAX_USERNAME_LENGTH, :read)
         isnothing(account) || account == username || return nothing
-        return username, secret_bytes(record)
+        return username, decode_blob(record)
     end
 end
 
 function remove_credential(::WindowsCredentialManager, target, account)
     lock(mutation_lock) do
         # CredDeleteW only accepts a target and type. Avoid decoding the secret.
-        existing = with_stored_record(target, :delete) do record, username
+        existing = read_native(target, :delete) do record
+            record.username == C_NULL && return nothing
+            username = wide_identifier(record.username, MAX_USERNAME_LENGTH, :delete)
             username == account || return nothing
             return wide_identifier(record.target, MAX_TARGET_LENGTH, :delete)
         end
@@ -148,7 +162,7 @@ function remove_credential(::WindowsCredentialManager, target, account)
         if iszero(ok)
             code = Libc.GetLastError()
             code == NOT_FOUND && return false
-            check_status(STATUS_REASONS, :delete, code)
+            throw_failure(:delete, code)
         end
         return true
     end

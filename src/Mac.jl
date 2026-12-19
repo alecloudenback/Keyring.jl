@@ -1,6 +1,6 @@
 module Mac
 
-import ..Keyring: AbstractCredentialStore, CredentialError, check_status,
+import ..Keyring: AbstractCredentialStore, CredentialError, native_error,
                   read_credential, write_credential, remove_credential
 
 include("CoreFoundation.jl")
@@ -37,6 +37,11 @@ const STATUS_REASONS = Dict(
     -25299 => :conflict,              # errSecDuplicateItem
 )
 
+function check_status(operation, status)
+    iszero(status) && return nothing
+    throw(native_error(STATUS_REASONS, operation, status))
+end
+
 account_name(dict) = string_value(attribute(dict, @sec(kSecAttrAccount), :read), :read)
 secret_data(dict) = data_value(attribute(dict, @sec(kSecValueData), :read), :read)
 
@@ -45,7 +50,7 @@ secret_data(dict) = data_value(attribute(dict, @sec(kSecValueData), :read), :rea
 function default_keychain(owned)
     result = Ref{CFRef}(C_NULL)
     status = ccall((:SecKeychainCopyDefault, Security), Cint, (Ref{CFRef},), result)
-    check_status(STATUS_REASONS, :open, status)
+    check_status(:open, status)
     return own!(owned, result[], :open)
 end
 
@@ -67,7 +72,7 @@ function lookup(owned, query)
     result = Ref{CFRef}(C_NULL)
     status = ccall((:SecItemCopyMatching, Security), Cint, (CFRef, Ref{CFRef}), query, result)
     status == NOT_FOUND && return nothing
-    check_status(STATUS_REASONS, :read, status)
+    check_status(:read, status)
     return own!(owned, result[], :read)
 end
 
@@ -116,7 +121,7 @@ function write_credential(::MacCredentialManager, target, account, bytes)
             item = dictionary(owned, fields..., @sec(kSecUseKeychain) => chain, data)
             status = ccall((:SecItemAdd, Security), Cint, (CFRef, CFRef), item, C_NULL)
         end
-        check_status(STATUS_REASONS, :write, status)
+        check_status(:write, status)
     end
     return nothing
 end
@@ -126,7 +131,7 @@ function remove_credential(::MacCredentialManager, target, account)
         query = dictionary(owned, identity_fields(owned, target, account)..., search)
         status = ccall((:SecItemDelete, Security), Cint, (CFRef,), query)
         status == NOT_FOUND && return false
-        check_status(STATUS_REASONS, :delete, status)
+        check_status(:delete, status)
         return true
     end
 end

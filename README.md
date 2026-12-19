@@ -8,21 +8,34 @@ Keyring stores passwords and API tokens in Windows Credential Manager or macOS
 Keychain. Your Julia script can retrieve them later, even after you restart Julia.
 Keyring requires Julia 1.10 or later and has no runtime package dependencies.
 
-## Example for Keyring 2.0
+## Save and use a GitHub token
 
 Suppose a Julia script needs a GitHub token. You can save the token once and
-keep it out of the script and your REPL history. These examples use the 2.0
-API on the main branch.
+keep it out of the script and your REPL history.
 
 ### 1. Save the token once
 
-Run this in a Julia terminal. Paste the token at the hidden prompt.
-Replace `alice` with your GitHub username throughout the example.
+Run the following in the Julia REPL. Replace `alice` with your GitHub username
+throughout the example. Leave `"GitHub token"` as written. It’s the prompt
+that Julia’s built-in `Base.getpass` displays.
+
+On Julia 1.13 and earlier, as well as 1.14.0-beta1, `Base.getpass` can
+[ignore Backspace and drop non-ASCII characters](https://github.com/JuliaLang/julia/pull/64307). Paste
+your ASCII token in one go. If you make a mistake, run `Base.shred!(token)`
+and start over before saving. For non-ASCII secrets, use a different input
+method on affected versions. On Windows, [Julia warns](https://github.com/JuliaLang/julia/blob/v1.10.0/base/util.jl#L257-L265)
+that the terminal may display what you type.
 
 ```julia
 using Keyring
 
 token = Base.getpass("GitHub token")
+```
+
+After you press Enter, `token` holds a temporary `Base.SecretBuffer`. Save its
+contents in your OS credential store with `set_credential`.
+
+```julia
 try
     set_credential("my-script/github/alice", "alice", token)
 finally
@@ -33,9 +46,8 @@ end
 The first argument is a name you choose for the stored credential. The second
 identifies the account. Use the same pair when you look it up later.
 
-`Base.getpass` reads the token without displaying it. The `finally` block runs
-even if saving fails. `Base.shred!` clears the temporary buffer in Julia and
-leaves the saved entry in the OS store.
+The `finally` block runs even if saving fails. `Base.shred!` clears the
+temporary buffer in Julia and leaves the saved entry in the OS store.
 
 ### 2. Use it from a new Julia session
 
