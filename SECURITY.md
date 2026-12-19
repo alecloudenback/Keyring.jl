@@ -44,6 +44,21 @@ write or delete. The plain store checks the stored username and spelling, then
 writes or deletes in a second call. Another process can change the entry
 between the two.
 
+## Linux
+
+Keyring loads the system's libsecret and talks to whichever Secret Service owns
+`org.freedesktop.secrets` on the session bus. That service controls storage and
+encryption at rest. Any program on the same session bus can read, replace or
+delete entries in an unlocked collection. The schema name separates Keyring's
+entries from others in searches. It is not an access control, and a program that
+saves the same attributes without a schema can replace an entry.
+
+Secrets cross the bus in a session that libsecret negotiates with the service,
+encrypted when the service supports it. libsecret keeps its copy in memory that
+it tries to lock and wipes on release. Keyring
+discards libsecret's error messages, which can name entries, and reports only
+the numeric code. Keyring has been tested against GNOME Keyring.
+
 ## macOS
 
 Keyring uses Security.framework directly and the current default file-based
@@ -55,6 +70,7 @@ keychain requires host entitlements that a Julia package cannot supply. See
 
 ## Tests
 
-Ordinary tests use synthetic records and never access the OS store. Set
+Ordinary tests use synthetic records and never access the OS store or the
+session bus. Set
 `KEYRING_NATIVE_TESTS=true` only in a disposable test profile. Native fixtures use
 unique names and cleanup, but a killed process may leave test entries behind.

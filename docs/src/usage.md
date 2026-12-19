@@ -89,12 +89,12 @@ delete_credential(target, "bob")    # true
 A target and a username together identify one entry. Keyring compares both
 exactly, so `GitHub` and `github` are different targets. Saving, reading or
 deleting one pair never changes another. `"alice"` and `"bob"` can each have an
-entry under `"keyring-demo/github"` on both systems.
+entry under `"keyring-demo/github"` on every system.
 
-| | Windows | macOS |
-| --- | --- | --- |
-| Store | Credential Manager, generic credentials | Default file-based keychain, generic passwords |
-| Entry name | `keyring.jl/v2/<target>!<username>` | Service `<target>`, account `<username>` |
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Store | Credential Manager, generic credentials | Default file-based keychain, generic passwords | Secret Service, default collection |
+| Entry name | `keyring.jl/v2/<target>!<username>` | Service `<target>`, account `<username>` | Attributes `target` and `username` under the schema `io.github.alecloudenback.Keyring` |
 
 Windows ignores case in entry names. To preserve case, Keyring keeps lowercase
 ASCII letters, digits and `-._/:@` and encodes every other byte as `%xx`.
@@ -105,6 +105,24 @@ same user on the same computer.
 Windows accepts a secret of up to 2,560 bytes in UTF-16, a username of up to 513
 UTF-16 code units and an entry name of up to 32,767 characters. Larger values
 throw `CredentialError` with reason `:too_large`.
+
+### Linux
+
+Keyring talks to the [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
+that your desktop provides, such as GNOME Keyring, KWallet or KeePassXC. It
+needs the system library `libsecret-1.so.0` and a D-Bus session. Most desktop
+sessions have both. If the library, the session bus or
+the service is missing, calls throw `CredentialError` with reason `:unavailable`.
+This is usual over SSH and in containers.
+
+Entries appear in your password manager as `Keyring.jl: <target> (<username>)`.
+The service may ask you to unlock your keyring. If an entry stays locked, calls
+throw with reason `:interaction_required` and never report it as missing.
+
+New entries go to the default collection. If you later change the default,
+Keyring keeps updating an existing entry where it is. Should the same pair ever
+exist in two collections, reading or saving it throws with reason `:malformed`.
+`delete_credential` removes both, after which you can save it again.
 
 ### Entries saved by other programs
 
@@ -130,3 +148,5 @@ a username never match.
 On macOS, generic passwords that other programs saved in the default keychain
 with the same service and account are ordinary entries. macOS may ask you to
 allow access.
+
+On Linux the default store only sees entries saved under Keyring's schema.

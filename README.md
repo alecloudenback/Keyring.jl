@@ -3,7 +3,8 @@
 [![Dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://alecloudenback.github.io/Keyring.jl/dev/)
 [![Build Status](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/alecloudenback/Keyring.jl/actions/workflows/CI.yml?query=branch%3Amain)
 
-Store passwords and API tokens in Windows Credential Manager or macOS Keychain.
+Store passwords and API tokens in Windows Credential Manager, macOS Keychain or
+the Secret Service on Linux.
 Requires Julia 1.10 or later and has no runtime package dependencies.
 
 ## Quickstart

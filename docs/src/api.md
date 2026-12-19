@@ -8,5 +8,5 @@ CurrentModule = Keyring
 ```
 
 ```@autodocs
-Modules = [Keyring,Keyring.Windows,Keyring.Mac]
+Modules = [Keyring,Keyring.Windows,Keyring.Mac,Keyring.Linux]
 ```

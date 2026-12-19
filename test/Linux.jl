@@ -1,0 +1,61 @@
+@testset "Secret Service without a session" begin
+    @test Linux.reason(true, Linux.IS_LOCKED) == :interaction_required
+    @test Linux.reason(true, 1) == :native
+    @test Linux.reason(false, Linux.IS_LOCKED) == :unavailable
+    @test Linux.reason(false, 0) == :unavailable
+
+    # Walk a list the way libsecret returns one.
+    payload = [Ptr{Cvoid}(8), Ptr{Cvoid}(16), Ptr{Cvoid}(24)]
+    nodes = Vector{Linux.GList}(undef, 3)
+    GC.@preserve nodes begin
+        for i in 1:3
+            next = i == 3 ? Ptr{Linux.GList}(C_NULL) : pointer(nodes, i + 1)
+            prev = i == 1 ? Ptr{Linux.GList}(C_NULL) : pointer(nodes, i - 1)
+            nodes[i] = Linux.GList(payload[i], next, prev)
+        end
+        @test Linux.elements(pointer(nodes)) == payload
+    end
+    @test isempty(Linux.elements(Ptr{Linux.GList}(C_NULL)))
+
+    @test isnothing(Linux.single(Ptr{Cvoid}[], :read))
+    @test Linux.single(payload[1:1], :read) == payload[1]
+    @test_throws CredentialError(:write, :malformed) Linux.single(payload, :write)
+    @test sizeof(Linux.GError) == 8 + sizeof(Ptr)
+end
+
+if Sys.islinux() && get(ENV, "KEYRING_NATIVE_TESTS", "") == "true"
+    @testset "Secret Service on a disposable Linux runner" begin
+        store = Linux.SecretService()
+        @test Keyring.default_credential_store() === store
+        target = "org.keyringjl.tests." * string(rand(UInt128), base=16)
+        try
+            test_contract(store, target)
+            test_independent_pairs(store, target)
+        finally
+            cleanup(store, target)
+        end
+
+        # An item that another program saved with the same attribute names
+        # has a different schema. Keyring must neither read nor remove it.
+        tool = Sys.which("secret-tool")
+        @test !isnothing(tool)
+        if !isnothing(tool)
+            lookup() = chomp(read(`$tool lookup target $target username alice`, String))
+            try
+                run(pipeline(`$tool store --label=foreign target $target username alice`;
+                             stdin=IOBuffer("foreign")))
+                @test lookup() == "foreign"
+                @test isnothing(get_credential(target, "alice"))
+                @test !delete_credential(target, "alice")
+                set_credential(target, "alice", "ours")
+                @test isequal(get_credential(target, "alice").secret, "ours")
+                @test delete_credential(target, "alice")
+                @test isnothing(get_credential(target, "alice"))
+                @test lookup() == "foreign"
+            finally
+                run(ignorestatus(`$tool clear target $target username alice`))
+                cleanup(store, target)
+            end
+        end
+    end
+end
