@@ -6,8 +6,8 @@ import ..Keyring: AbstractCredentialStore, CredentialError, native_error,
 include("CoreFoundation.jl")
 
 """
-Use the user's default file-based macOS keychain. The service and account
-together identify a generic password. Target-only reads require a unique account.
+Use the user's default file-based macOS keychain. The target is the service and
+the username is the account of a generic password.
 """
 struct MacCredentialManager <: AbstractCredentialStore
     function MacCredentialManager()
@@ -76,36 +76,14 @@ function lookup(owned, query)
     return own!(owned, result[], :read)
 end
 
-# Ask for metadata only when the caller omitted the account. Never request all
-# passwords. The subsequent exact lookup returns attributes and data together.
-function unique_account(owned, search, target)
-    query = dictionary(owned, search,
-        @sec(kSecClass) => @sec(kSecClassGenericPassword),
-        @sec(kSecAttrService) => cf_string(owned, target),
-        @sec(kSecMatchLimit) => @sec(kSecMatchLimitAll),
-        @sec(kSecReturnAttributes) => cf_true())
-    matches = lookup(owned, query)
-    isnothing(matches) && return nothing
-    checked(matches, ccall((:CFArrayGetTypeID, CF), Culong, ()), :read)
-    count = ccall((:CFArrayGetCount, CF), Clong, (CFRef,), matches)
-    count == 0 && return nothing
-    count == 1 || throw(CredentialError(:read, :ambiguous))
-    match = ccall((:CFArrayGetValueAtIndex, CF), CFRef, (CFRef, Clong), matches, 0)
-    account = account_name(match)
-    isempty(account) && throw(CredentialError(:read, :malformed))
-    return account
-end
-
-function read_credential(::MacCredentialManager, target, username)
+function read_credential(::MacCredentialManager, target, account)
     with_keychain() do owned, _, search
-        account = isnothing(username) ? unique_account(owned, search, target) : username
-        isnothing(account) && return nothing
         query = dictionary(owned, search, identity_fields(owned, target, account)...,
             @sec(kSecReturnAttributes) => cf_true(), @sec(kSecReturnData) => cf_true())
         result = lookup(owned, query)
         isnothing(result) && return nothing
         account_name(result) == account || throw(CredentialError(:read, :malformed))
-        return account, secret_data(result)
+        return secret_data(result)
     end
 end
 

@@ -37,14 +37,15 @@ contents in your OS credential store with `set_credential`.
 
 ```julia
 try
-    set_credential("my-script/github/alice", "alice", token)
+    set_credential("my-script/github", "alice", token)
 finally
     Base.shred!(token)
 end
 ```
 
 The first argument is a name you choose for the stored credential. The second
-identifies the account. Use the same pair when you look it up later.
+identifies the account. Together they identify the entry, so use the same pair
+when you look it up later.
 
 The `finally` block runs even if saving fails. `Base.shred!` clears the
 temporary buffer in Julia and leaves the saved entry in the OS store.
@@ -59,7 +60,7 @@ using Keyring
 using Downloads
 
 function github_status()
-    credential = get_credential("my-script/github/alice"; username="alice")
+    credential = get_credential("my-script/github", "alice")
     if isnothing(credential)
         error("Save your GitHub token first")
     end
@@ -85,7 +86,7 @@ that cannot be wiped. Avoid printing them or enabling request tracing.
 ### 3. Remove the saved copy
 
 ```julia
-delete_credential("my-script/github/alice", "alice")
+delete_credential("my-script/github", "alice")
 ```
 
 This returns `true` if the entry was removed and `false` if there was no match.
@@ -97,7 +98,7 @@ Prefer `with_credential` when you can avoid making a string. For example, before
 step 3 you can check locally whether the saved token is empty.
 
 ```julia
-result = with_credential("my-script/github/alice"; username="alice") do credential
+result = with_credential("my-script/github", "alice") do credential
     return isempty(credential.secret)
 end
 ```
@@ -110,29 +111,83 @@ distinguish a block that returned `nothing` from one that never ran.
 
 ## How accounts work
 
-Use a different target for each account, as in `my-script/github/alice` and
-`my-script/github/bob`. This works consistently on both systems.
+A target and a username together identify one entry. Keyring compares both
+exactly, so `GitHub` and `github` are different targets. Saving, reading or
+deleting one pair never changes another. `"alice"` and `"bob"` can each have an
+entry under `"my-script/github"` on both systems.
 
-| Operation on the same target | Windows | macOS |
+| | Windows | macOS |
 | --- | --- | --- |
-| Save Alice, then Bob | Bob replaces Alice | Both entries remain |
-| Read without a username | Returns Bob | Throws `CredentialError` with reason `:ambiguous` |
-| Delete Alice | Returns `false` and leaves Bob alone | Removes Alice and keeps Bob |
+| Store | Credential Manager, generic credentials | Default file-based keychain, generic passwords |
+| Entry name | `keyring.jl/v2/<target>!<username>` | Service `<target>`, account `<username>` |
 
-Windows targets are case-insensitive and persist across logins for the same
-user on the same computer. Windows checks the username and deletes by target
-in separate calls. Avoid concurrent updates to a shared target from different
-processes. macOS uses the default file-based keychain and matches service and
-account together.
+Windows matches entry names without regard to case, so Keyring writes them in a
+form that has none. Lowercase ASCII letters, digits and `-._/:@` appear as
+written. Every other byte appears as `%xx`. The example above is saved as
+`keyring.jl/v2/my-script/github!alice`. Entries persist across logins for the
+same user on the same computer.
+
+Windows accepts a secret of up to 2,560 bytes in UTF-16, a username of up to 513
+UTF-16 code units and an entry name of up to 32,767 characters. Larger values
+throw `CredentialError` with reason `:too_large`.
+
+### Entries saved by other Windows programs
+
+On Windows the default store only sees entries that Keyring 2 saved. To work
+with a generic credential that another program saved under a plain target name,
+pass the plain store as the first argument.
+
+```julia
+plain = Keyring.Windows.PlainCredentialManager()
+get_credential(plain, "some-program/target", "alice")
+```
+
+Windows keeps one such entry per target. The plain store returns it only if the
+target spelling and the username both match exactly. `set_credential` throws
+`CredentialError` with reason `:conflict` when the target already holds a
+different username or spelling. Delete that entry first if you mean to replace
+it. Windows performs the check and the write as separate steps, so avoid writing
+the same plain target from two processes at once. Entries without a username
+are never matched.
+
+On macOS, generic passwords that other programs saved in the default keychain
+with the same service and account are ordinary entries. macOS may ask you to
+allow access.
 
 ## Migrating to 2.0
 
-Check misses with `isnothing`. Version 1 on Windows already returned `nothing`
-despite documenting `Some(nothing)`. The undefined `get_password` and
-`set_password` exports are gone. Unsupported systems now throw `CredentialError`.
-The platform modules are available as `Keyring.Windows` and `Keyring.Mac`.
-Use nonempty UTF-8 identifiers and UTF-8 secrets without embedded NULs. Windows
-accepts up to 2,560 encoded bytes and reads the previous terminated format.
+Every function now takes both the target and the username.
+`get_credential(target)` is a `MethodError`. Check misses with `isnothing`.
+Version 1 on Windows already returned `nothing` despite documenting
+`Some(nothing)`. The undefined `get_password` and `set_password` exports are gone.
+Unsupported systems now throw `CredentialError`. The platform modules are
+available as `Keyring.Windows` and `Keyring.Mac`. Use nonempty UTF-8 identifiers
+and UTF-8 secrets without embedded NULs.
+
+Version 1 saved each Windows entry under its plain target name. Version 2 will
+not find those entries until you copy them. Run this once per entry while no
+other program is changing it. You can look up the username in Credential
+Manager or with `cmdkey /list`.
+
+```julia
+using Keyring
+
+target, username = "my-target", "alice"
+plain = Keyring.Windows.PlainCredentialManager()
+
+if !isnothing(with_credential(_ -> true, target, username))
+    error("This entry was already copied")
+end
+copied = with_credential(plain, target, username) do old
+    set_credential(target, username, old.secret)
+end
+isnothing(copied) && error("No version 1 entry has exactly this target and username")
+```
+
+The version 1 entry stays in place. Once the new entry works, remove the old
+one with `delete_credential(plain, target, username)`. Version 1 could cut
+short a secret that contained emoji or other characters outside the Basic
+Multilingual Plane. Save such a secret again from its source.
 
 See the [security policy](SECURITY.md) for limitations and private reporting.
 

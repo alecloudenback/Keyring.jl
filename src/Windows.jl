@@ -11,11 +11,31 @@ const MAX_USERNAME_LENGTH = 513
 const MAX_TARGET_LENGTH = 32767
 
 """
-Windows Credential Manager, using a case-insensitive generic target. The account
-is metadata. Writes replace that target and persist for this user on this machine.
+The default Windows store. Each target and username pair is one generic credential
+named `keyring.jl/v2/<target>!<username>`. Lowercase ASCII letters, digits and
+`-._/:@` are kept and every other byte is written as `%xx`. Keyring reserves that
+name prefix. Records persist for this user on this machine.
 """
 struct WindowsCredentialManager <: AbstractCredentialStore
     function WindowsCredentialManager()
+        Sys.iswindows() || throw(CredentialError(:open, :unsupported))
+        new()
+    end
+end
+
+"""
+Generic credentials stored under the plain target name, as Keyring 1 and other
+tools write them. Use it to read or migrate such records.
+
+Windows keeps one record per target and ignores case when matching it, so this
+store holds one username and one spelling per target. A write that would replace
+a record with a different username or spelling throws `CredentialError` with
+reason `:conflict`. That check and the write are separate calls and cannot protect
+against another process. Records without a username never match. Targets inside
+the default store's reserved prefix are rejected with `:invalid_identifier`.
+"""
+struct PlainCredentialManager <: AbstractCredentialStore
+    function PlainCredentialManager()
         Sys.iswindows() || throw(CredentialError(:open, :unsupported))
         new()
     end
@@ -46,7 +66,38 @@ const STATUS_REASONS = Dict(
 # A false Win32 result already established failure, even if GetLastError is zero.
 throw_failure(operation, code) = throw(native_error(STATUS_REASONS, operation, code))
 
-# Serialize Keyring writes with the username check and deletion in this process.
+const PREFIX = "keyring.jl/v2/"
+const LITERAL = Set(codeunits("abcdefghijklmnopqrstuvwxyz0123456789-._/:@"))
+
+# Windows ignores case when matching a target. Emit only caseless ASCII so two
+# pairs can never fold into one name. '!' and '%' are always escaped.
+function escape(io, text)
+    for byte in codeunits(text)
+        byte in LITERAL ? write(io, byte) : print(io, '%', string(byte, base=16, pad=2))
+    end
+end
+
+function record_name(target, username)
+    name = sprint() do io
+        print(io, PREFIX)
+        escape(io, target)
+        print(io, '!')
+        escape(io, username)
+    end
+    ncodeunits(name) <= MAX_TARGET_LENGTH || throw(CredentialError(:convert, :too_large))
+    return name
+end
+
+# Keep the plain store out of the default store's records. Fold both ways,
+# because the Windows case mapping is not Julia's.
+function plain_name(target)
+    if startswith(lowercase(target), PREFIX) || startswith(uppercase(target), uppercase(PREFIX))
+        throw(CredentialError(:validate, :invalid_identifier))
+    end
+    return target
+end
+
+# Serialize the plain store's check and mutation in this process.
 const mutation_lock = ReentrantLock()
 
 # Only the identifiers are C strings. Generic data is length-delimited UTF-16LE.
@@ -55,7 +106,9 @@ function with_encoded_write(f, target, username, bytes)
     users = push!(transcode(UInt16, username), 0)
     secret = transcode(UInt16, bytes)
     try
-        sizeof(secret) <= MAX_BLOB_BYTES || throw(CredentialError(:write, :too_large))
+        if sizeof(secret) > MAX_BLOB_BYTES || length(users) - 1 > MAX_USERNAME_LENGTH
+            throw(CredentialError(:write, :too_large))
+        end
         GC.@preserve names users secret begin
             blob = isempty(secret) ? C_NULL : Ptr{UInt8}(pointer(secret))
             record = CREDENTIALW(0, GENERIC, pointer(names), C_NULL, (0, 0),
@@ -68,20 +121,24 @@ function with_encoded_write(f, target, username, bytes)
     end
 end
 
-function write_credential(::WindowsCredentialManager, target, username, bytes)
-    lock(mutation_lock) do
-        # Reads ignore case, but writing a differently cased name can leave
-        # two records behind. Reuse the spelling returned by Windows.
-        existing = read_native(target, :write) do record
-            wide_identifier(record.target, MAX_TARGET_LENGTH, :write)
-        end
-        with_encoded_write(something(existing, target), username, bytes) do record
-            ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
-                       (Ref{CREDENTIALW}, UInt32), record, 0)
-            iszero(ok) && throw_failure(:write, Libc.GetLastError())
-        end
+function write_native(name, username, bytes)
+    with_encoded_write(name, username, bytes) do record
+        ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
+                   (Ref{CREDENTIALW}, UInt32), record, 0)
+        iszero(ok) && throw_failure(:write, Libc.GetLastError())
     end
     return nothing
+end
+
+function delete_native(name)
+    ok = ccall((:CredDeleteW, "advapi32"), stdcall, Cint,
+               (Cwstring, UInt32, UInt32), name, GENERIC, 0)
+    if iszero(ok)
+        code = Libc.GetLastError()
+        code == NOT_FOUND && return false
+        throw_failure(:delete, code)
+    end
+    return true
 end
 
 function wide_identifier(ptr, limit, operation)
@@ -139,32 +196,45 @@ function read_native(f, target, operation)
     return with_owned_record(f, result[], operation)
 end
 
-function read_credential(::WindowsCredentialManager, target, account)
-    read_native(target, :read) do record
-        username = wide_identifier(record.username, MAX_USERNAME_LENGTH, :read)
-        isnothing(account) || account == username || return nothing
-        return username, decode_blob(record)
+# The record name is the whole key. The username field is only for display.
+read_credential(::WindowsCredentialManager, target, username) =
+    read_native(decode_blob, record_name(target, username), :read)
+
+write_credential(::WindowsCredentialManager, target, username, bytes) =
+    write_native(record_name(target, username), username, bytes)
+
+remove_credential(::WindowsCredentialManager, target, username) =
+    delete_native(record_name(target, username))
+
+# Windows matched the target without regard to case. Compare exactly.
+function holds(record, target, username, operation)
+    record.username == C_NULL && return false
+    return wide_identifier(record.target, MAX_TARGET_LENGTH, operation) == target &&
+           wide_identifier(record.username, MAX_USERNAME_LENGTH, operation) == username
+end
+
+function read_credential(::PlainCredentialManager, target, username)
+    read_native(plain_name(target), :read) do record
+        holds(record, target, username, :read) ? decode_blob(record) : nothing
     end
 end
 
-function remove_credential(::WindowsCredentialManager, target, account)
+function write_credential(::PlainCredentialManager, target, username, bytes)
     lock(mutation_lock) do
-        # CredDeleteW only accepts a target and type. Avoid decoding the secret.
-        existing = read_native(target, :delete) do record
-            record.username == C_NULL && return nothing
-            username = wide_identifier(record.username, MAX_USERNAME_LENGTH, :delete)
-            username == account || return nothing
-            return wide_identifier(record.target, MAX_TARGET_LENGTH, :delete)
+        mine = read_native(plain_name(target), :write) do record
+            holds(record, target, username, :write)
         end
-        isnothing(existing) && return false
-        ok = ccall((:CredDeleteW, "advapi32"), stdcall, Cint,
-                   (Cwstring, UInt32, UInt32), existing, GENERIC, 0)
-        if iszero(ok)
-            code = Libc.GetLastError()
-            code == NOT_FOUND && return false
-            throw_failure(:delete, code)
+        something(mine, true) || throw(CredentialError(:write, :conflict))
+        write_native(target, username, bytes)
+    end
+end
+
+function remove_credential(::PlainCredentialManager, target, username)
+    lock(mutation_lock) do
+        mine = read_native(plain_name(target), :delete) do record
+            holds(record, target, username, :delete)
         end
-        return true
+        return something(mine, false) && delete_native(target)
     end
 end
 

@@ -31,6 +31,19 @@ Julia documents `Base.getpass`, `Base.SecretBuffer`, `Base.shred!` and
 `Base.securezero!`, but these bindings are outside Julia’s
 [public API and compatibility guarantee](https://docs.julialang.org/en/v1/manual/faq/#How-does-Julia-define-its-public-API?).
 
+## Windows
+
+The default store names its entries `keyring.jl/v2/<target>!<username>`. Keyring
+reserves that prefix and assumes no other program writes names under it. It does
+not verify who wrote an entry. Any program running as the same user can read,
+replace or delete entries in Credential Manager.
+
+`Keyring.Windows.PlainCredentialManager` reads and writes plain target names for
+compatibility with Keyring 1 and other programs. Windows offers no conditional
+write or delete. The plain store checks the stored username and spelling, then
+writes or deletes in a second call. Another process can change the entry
+between the two.
+
 ## macOS
 
 Keyring uses Security.framework directly and the current default file-based
