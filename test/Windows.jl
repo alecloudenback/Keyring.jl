@@ -34,22 +34,34 @@ end
         @test isnothing(get_credential(uppercase(target)))
     end
 
-    # Interoperate with an independently constructed, NUL-terminated legacy blob.
-    with_windows_target("fixture") do target
-        name = Base.cwstring(target)
-        account = Base.cwstring("fixture")
-        data = Base.cwstring("legacy-🔑")
-        try
-            GC.@preserve name account data begin
-                record = Windows.CREDENTIALW(0, Windows.GENERIC, pointer(name), C_NULL, (0, 0),
-                    sizeof(data), Ptr{UInt8}(pointer(data)), Windows.LOCAL_MACHINE, 0, C_NULL, C_NULL, pointer(account))
-                ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
-                           (Ref{Windows.CREDENTIALW}, UInt32), record, 0)
-                @test !iszero(ok)
+    # Interoperate with independently constructed generic credentials.
+    for username in ("fixture", nothing)
+        with_windows_target("fixture") do target
+            name = Base.cwstring(target)
+            account = isnothing(username) ? nothing : Base.cwstring(username)
+            data = Base.cwstring("legacy-🔑")
+            try
+                GC.@preserve name account data begin
+                    user = isnothing(account) ? C_NULL : pointer(account)
+                    record = Windows.CREDENTIALW(0, Windows.GENERIC, pointer(name), C_NULL,
+                        (0, 0), sizeof(data), Ptr{UInt8}(pointer(data)), Windows.LOCAL_MACHINE,
+                        0, C_NULL, C_NULL, user)
+                    ok = ccall((:CredWriteW, "advapi32"), stdcall, Cint,
+                               (Ref{Windows.CREDENTIALW}, UInt32), record, 0)
+                    @test !iszero(ok)
+                end
+            finally
+                Base.securezero!(data)
             end
-        finally
-            Base.securezero!(data)
+            if isnothing(username)
+                @test !delete_credential(target, "fixture")
+                @test isnothing(set_credential(uppercase(target), "fixture", "replacement"))
+                @test isequal(get_credential(target; username="fixture").secret, "replacement")
+            else
+                @test isequal(get_credential(target).secret, "legacy-🔑")
+            end
+            @test delete_credential(target, "fixture")
+            @test isnothing(get_credential(target))
         end
-        @test isequal(get_credential(target).secret, "legacy-🔑")
     end
 end

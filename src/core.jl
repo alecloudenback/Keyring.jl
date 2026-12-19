@@ -57,10 +57,8 @@ function Base.showerror(io::IO, err::CredentialError)
     print(io, ")")
 end
 
-function check_status(reasons, operation, code)
-    iszero(code) && return nothing
-    throw(CredentialError(operation, get(reasons, code, :native), code))
-end
+native_error(reasons, operation, code) =
+    CredentialError(operation, get(reasons, code, :native), code)
 
 function identifier(value::AbstractString)
     text = String(value)
@@ -108,10 +106,8 @@ function with_credential(f, store::AbstractCredentialStore, target::AbstractStri
     record = read_credential(store, service, account)
     isnothing(record) && return nothing
     c = decoded(service, record...)
-    try
-        return Some(f(c))
-    finally
-        Base.shred!(c.secret)
+    return Base.shred!(c.secret) do _
+        Some(f(c))
     end
 end
 
