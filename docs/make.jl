@@ -14,6 +14,10 @@ makedocs(;
     ),
     pages=[
         "Home" => "index.md",
+        "Usage" => "usage.md",
+        "Use a GitHub token" => "github.md",
+        "Migrating from 1.x" => "migration.md",
+        "API reference" => "api.md",
     ],
 )
 
