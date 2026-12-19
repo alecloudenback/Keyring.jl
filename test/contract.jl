@@ -149,8 +149,15 @@ end
     # The username is part of the key. A target alone names nothing.
     @test_throws MethodError get_credential(store, "service")
     @test_throws MethodError with_credential(identity, store, "service")
-    if Sys.islinux()
-        @test_throws CredentialError get_credential("service", "fixture")
+end
+
+@testset "Stores for other systems" begin
+    Sys.iswindows() || @test_throws CredentialError(:open, :unsupported) Windows.WindowsCredentialManager()
+    Sys.iswindows() || @test_throws CredentialError(:open, :unsupported) Windows.PlainCredentialManager()
+    Sys.isapple() || @test_throws CredentialError(:open, :unsupported) Mac.MacCredentialManager()
+    Sys.islinux() || @test_throws CredentialError(:open, :unsupported) Linux.SecretService()
+    if !(Sys.iswindows() || Sys.isapple() || Sys.islinux())
+        @test_throws CredentialError(:open, :unsupported) Keyring.default_credential_store()
     end
 end
 

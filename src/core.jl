@@ -41,7 +41,7 @@ Operations are `:open` (choose or open a store), `:validate` (check arguments),
 | `:denied` | Access or authorization refused |
 | `:cancelled` | User cancelled the operation |
 | `:interaction_required` | The OS needs interaction it cannot perform |
-| `:unavailable` | Store, session or native resource unavailable |
+| `:unavailable` | Store, session, system library or native resource unavailable |
 | `:conflict` | The write would replace a different credential, or a competing write won |
 | `:native` | Other OS failure, see `code` |
 """

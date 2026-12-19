@@ -1,7 +1,8 @@
 # Keyring
 
 Save a password or API token once and retrieve it from another Julia session.
-Keyring uses Windows Credential Manager or the default macOS Keychain.
+Keyring uses Windows Credential Manager, the default macOS Keychain or the
+Secret Service on Linux.
 It requires Julia 1.10 or later and has no runtime package dependencies.
 
 ## Installation
