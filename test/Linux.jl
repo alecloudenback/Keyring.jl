@@ -1,6 +1,7 @@
 @testset "Secret Service without a session" begin
     for (domain, code, reason) in ((:secret, 2, :interaction_required), (:secret, 1, :native),
                                    (:io, 19, :cancelled), (:io, 14, :denied), (:io, 0, :unavailable),
+                                   (:io, 36, :native),
                                    (:dbus, 9, :denied), (:dbus, 2, :unavailable), (:dbus, 19, :native),
                                    (:other, 2, :native))
         @test Linux.reason(domain, Cint(code)) == reason

@@ -117,8 +117,9 @@ This is usual over SSH and in containers.
 
 Entries appear in your password manager as `Keyring.jl: <target> (<username>)`.
 The service may ask you to unlock your keyring. If an entry stays locked, calls
-throw with reason `:interaction_required`. If you dismiss a prompt for saving or
-deleting an entry, the call throws with reason `:cancelled`.
+throw with reason `:interaction_required`. If a save or deletion did not take
+effect, for example because you dismissed a prompt, the call throws with reason
+`:cancelled`.
 
 New entries go to the default collection. If you later change the default,
 Keyring keeps updating an existing entry where it is. Should the same pair ever

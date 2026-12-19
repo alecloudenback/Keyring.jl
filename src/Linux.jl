@@ -15,6 +15,7 @@ const REASONS = Dict(
     (:secret, 2) => :interaction_required,  # SECRET_ERROR_IS_LOCKED
     (:io, 14) => :denied,                   # G_IO_ERROR_PERMISSION_DENIED
     (:io, 19) => :cancelled,                # G_IO_ERROR_CANCELLED
+    (:io, 36) => :native,                   # G_IO_ERROR_DBUS_ERROR, from a reachable service
     (:dbus, 9) => :denied,                  # G_DBUS_ERROR_ACCESS_DENIED
     (:dbus, 10) => :denied,                 # G_DBUS_ERROR_AUTH_FAILED
     (:dbus, 2) => :unavailable,             # G_DBUS_ERROR_SERVICE_UNKNOWN
@@ -30,6 +31,10 @@ reason(domain, code) = get(REASONS, (domain, Int(code)), domain == :io ? :unavai
 # Hold one loader reference for the life of the process.
 const loaded = Ref(false)
 
+# libsecret items keep only a weak pointer to the service proxy. Two threads
+# that race to create the first proxy can leave one with items that hang.
+const service_lock = ReentrantLock()
+
 """
 The freedesktop Secret Service, as provided by GNOME Keyring, KWallet or
 KeePassXC, reached through the system's libsecret over the session D-Bus.
@@ -43,12 +48,15 @@ The service may prompt to unlock a collection. An item that stays locked throws
 `CredentialError` with reason `:interaction_required`. A missing library, session
 bus or service throws with reason `:unavailable`. Keyring finds an item and then
 acts on it in separate calls, so a program that rewrites that item's attributes
-in between can redirect the operation.
+in between can redirect the operation. If the service counts an item for a
+different pair as a match, saving a new pair throws with reason `:conflict`.
 """
 struct SecretService <: AbstractCredentialStore
     function SecretService()
         Sys.islinux() || throw(CredentialError(:open, :unsupported))
-        loaded[] || (loaded[] = !isnothing(Base.Libc.Libdl.dlopen(libsecret; throw_error=false)))
+        lock(service_lock) do
+            loaded[] || (loaded[] = !isnothing(Base.Libc.Libdl.dlopen(libsecret; throw_error=false)))
+        end
         loaded[] || throw(CredentialError(:open, :unavailable))
         new()
     end
@@ -114,24 +122,26 @@ end
 # libsecret adds the schema name to every search and to every item it stores.
 # A null attribute type is SECRET_SCHEMA_ATTRIBUTE_STRING.
 function with_query(f, target, username)
-    with_table("target" => nothing, "username" => nothing) do types
-        schema = ccall((:secret_schema_newv, libsecret), Ptr{Cvoid},
-                       (Cstring, Cint, Ptr{Cvoid}), SCHEMA, 0, types)
-        try
-            with_table("target" => target, "username" => username) do attributes
-                return f((; schema, attributes, target, username))
+    lock(service_lock) do
+        with_table("target" => nothing, "username" => nothing) do types
+            schema = ccall((:secret_schema_newv, libsecret), Ptr{Cvoid},
+                           (Cstring, Cint, Ptr{Cvoid}), SCHEMA, 0, types)
+            try
+                with_table("target" => target, "username" => username) do attributes
+                    return f((; schema, attributes, target, username))
+                end
+            finally
+                ccall((:secret_schema_unref, libsecret), Cvoid, (Ptr{Cvoid},), schema)
             end
-        finally
-            ccall((:secret_schema_unref, libsecret), Cvoid, (Ptr{Cvoid},), schema)
         end
     end
 end
 
 # The service decides what a search matches, and some match loosely or add
-# attributes of their own. Accept an item only if it names exactly this pair.
-function holds(item, query)
+# attributes of their own. Does this item name exactly this pair?
+function holds(item, query, operation)
     attributes = ccall((:secret_item_get_attributes, libsecret), Ptr{Cvoid}, (Ptr{Cvoid},), item)
-    attributes == C_NULL && return false
+    attributes == C_NULL && throw(CredentialError(operation, :malformed))
     try
         expected = ("xdg:schema" => SCHEMA, "target" => query.target, "username" => query.username)
         return all(expected) do (key, text)
@@ -154,8 +164,9 @@ function elements(list::Ptr{GList})
     return items
 end
 
-# Yield every item saved for the pair, in any collection, after the service
-# has tried to unlock them. libsecret ignores a failed unlock, so check.
+# Search every collection after the service has tried to unlock what matches.
+# libsecret ignores a failed unlock, so check. Yield the items that hold exactly
+# this pair and the number of other items the service counted as a match.
 function with_items(f, operation, query)
     list = checked(operation) do slot
         ccall((:secret_service_search_sync, libsecret), Ptr{GList},
@@ -163,12 +174,13 @@ function with_items(f, operation, query)
               C_NULL, query.schema, query.attributes, SEARCH_ALL_AND_UNLOCK, C_NULL, slot)
     end
     try
-        items = filter!(item -> holds(item, query), elements(list))
-        for item in items
+        matches = elements(list)
+        for item in matches
             locked = ccall((:secret_item_get_locked, libsecret), Cint, (Ptr{Cvoid},), item)
             iszero(locked) || throw(CredentialError(operation, :interaction_required))
         end
-        return f(items)
+        items = filter(item -> holds(item, query, operation), matches)
+        return f(items, length(matches) - length(items))
     finally
         ccall((:g_list_free_full, libglib), Cvoid, (Ptr{GList}, Ptr{Cvoid}),
               list, cglobal((:g_object_unref, libgobject)))
@@ -177,7 +189,7 @@ end
 
 # libsecret reports success when the user dismisses a prompt that the service
 # raised for a creation or deletion. Look again before reporting the outcome.
-present(operation, query) = with_items(!isempty, operation, query)
+present(operation, query) = with_items((items, _) -> !isempty(items), operation, query)
 
 # Two items for one pair can arise when the default collection changes.
 # Refuse to choose. Deleting the pair removes both.
@@ -197,7 +209,7 @@ end
 
 function read_credential(::SecretService, target, username)
     with_query(target, username) do query
-        with_items(:read, query) do items
+        with_items(:read, query) do items, _
             item = single(items, :read)
             isnothing(item) && return nothing
             succeed(:read) do slot
@@ -220,8 +232,11 @@ end
 
 function write_credential(::SecretService, target, username, bytes)
     with_query(target, username) do query
-        created = with_items(:write, query) do items
+        created = with_items(:write, query) do items, others
             item = single(items, :write)
+            # Creation asks the service to replace whatever it counts as the
+            # same item. Never let that be an item for another pair.
+            isnothing(item) && others > 0 && throw(CredentialError(:write, :conflict))
             # libsecret copies the bytes into memory it tries to lock and later wipes.
             value = ccall((:secret_value_new, libsecret), Ptr{Cvoid},
                           (Ptr{UInt8}, Cssize_t, Cstring), bytes, length(bytes), "text/plain")
@@ -251,7 +266,7 @@ end
 
 function remove_credential(::SecretService, target, username)
     with_query(target, username) do query
-        found = with_items(:delete, query) do items
+        found = with_items(:delete, query) do items, _
             for item in items
                 succeed(:delete) do slot
                     ccall((:secret_item_delete_sync, libsecret), Cint,
