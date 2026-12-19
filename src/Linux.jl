@@ -31,8 +31,9 @@ reason(domain, code) = get(REASONS, (domain, Int(code)), domain == :io ? :unavai
 # Hold one loader reference for the life of the process.
 const loaded = Ref(false)
 
-# libsecret items keep only a weak pointer to the service proxy. Two threads
-# that race to create the first proxy can leave one with items that hang.
+# libsecret items keep only a weak pointer to the service proxy, and a call on
+# an item whose proxy is gone never returns. Serialize operations so two threads
+# cannot race to create the first proxy, and hold a reference during each one.
 const service_lock = ReentrantLock()
 
 """
@@ -54,10 +55,10 @@ different pair as a match, saving a new pair throws with reason `:conflict`.
 struct SecretService <: AbstractCredentialStore
     function SecretService()
         Sys.islinux() || throw(CredentialError(:open, :unsupported))
-        lock(service_lock) do
+        found = lock(service_lock) do
             loaded[] || (loaded[] = !isnothing(Base.Libc.Libdl.dlopen(libsecret; throw_error=false)))
         end
-        loaded[] || throw(CredentialError(:open, :unavailable))
+        found || throw(CredentialError(:open, :unavailable))
         new()
     end
 end
@@ -121,14 +122,29 @@ end
 
 # libsecret adds the schema name to every search and to every item it stores.
 # A null attribute type is SECRET_SCHEMA_ATTRIBUTE_STRING.
-function with_query(f, target, username)
+function with_service(f)
     lock(service_lock) do
+        service = checked(:open) do slot
+            ccall((:secret_service_get_sync, libsecret), Ptr{Cvoid},
+                  (Cint, Ptr{Cvoid}, Ref{Ptr{GError}}), 0, C_NULL, slot)
+        end
+        service == C_NULL && throw(CredentialError(:open, :unavailable))
+        try
+            return f(service)
+        finally
+            ccall((:g_object_unref, libgobject), Cvoid, (Ptr{Cvoid},), service)
+        end
+    end
+end
+
+function with_query(f, target, username)
+    with_service() do service
         with_table("target" => nothing, "username" => nothing) do types
             schema = ccall((:secret_schema_newv, libsecret), Ptr{Cvoid},
                            (Cstring, Cint, Ptr{Cvoid}), SCHEMA, 0, types)
             try
                 with_table("target" => target, "username" => username) do attributes
-                    return f((; schema, attributes, target, username))
+                    return f((; service, schema, attributes, target, username))
                 end
             finally
                 ccall((:secret_schema_unref, libsecret), Cvoid, (Ptr{Cvoid},), schema)
@@ -171,7 +187,7 @@ function with_items(f, operation, query)
     list = checked(operation) do slot
         ccall((:secret_service_search_sync, libsecret), Ptr{GList},
               (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Cint, Ptr{Cvoid}, Ref{Ptr{GError}}),
-              C_NULL, query.schema, query.attributes, SEARCH_ALL_AND_UNLOCK, C_NULL, slot)
+              query.service, query.schema, query.attributes, SEARCH_ALL_AND_UNLOCK, C_NULL, slot)
     end
     try
         matches = elements(list)
@@ -247,7 +263,7 @@ function write_credential(::SecretService, target, username, bytes)
                         ccall((:secret_service_store_sync, libsecret), Cint,
                               (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{UInt8}, Cstring, Ptr{Cvoid},
                                Ptr{Cvoid}, Ref{Ptr{GError}}),
-                              C_NULL, query.schema, query.attributes, C_NULL,
+                              query.service, query.schema, query.attributes, C_NULL,
                               "Keyring.jl: $target ($username)",
                               value, C_NULL, slot)
                     else
