@@ -16,6 +16,38 @@
         end
     end
     @test_throws CredentialError Windows.with_encoded_write(error, "s", "u", fill(0x61, 1281))
+    @test Windows.with_encoded_write(Returns(true), "s", "u"^Windows.MAX_USERNAME_LENGTH, UInt8[])
+    @test_throws CredentialError(:write, :too_large) Windows.with_encoded_write(
+        error, "s", "u"^(Windows.MAX_USERNAME_LENGTH + 1), UInt8[])
+end
+
+@testset "Windows record names" begin
+    name = Windows.record_name
+    @test name("my-script/github", "alice") == "keyring.jl/v2/my-script/github!alice"
+    @test name("GitHub", "a!b%") == "keyring.jl/v2/%47it%48ub!a%21b%25"
+    @test name("é", "🔑") == "keyring.jl/v2/%c3%a9!%f0%9f%94%91"
+
+    # Windows ignores case when matching. No two pairs may share a folded name.
+    alphabet = collect("aAbB/!%:@. é́€𝒳ßſKKk4")
+    text() = String(rand(alphabet, rand(1:4)))
+    pairs = unique!([(text(), text()) for _ in 1:20_000])
+    names = [name(t, u) for (t, u) in pairs]
+    @test allunique(names)
+    @test all(n -> all(c -> isascii(c) && !isuppercase(c) && isprint(c), n), names)
+    @test allunique(uppercase.(names))
+
+    room = Windows.MAX_TARGET_LENGTH - ncodeunits(Windows.PREFIX) - 2
+    @test ncodeunits(name("a"^room, "b")) == Windows.MAX_TARGET_LENGTH
+    @test_throws CredentialError(:convert, :too_large) name("a"^(room + 1), "b")
+    @test_throws CredentialError(:convert, :too_large) name("A"^(room ÷ 3 + 1), "b")
+
+    # The plain store must not reach the default store's records.
+    @test Windows.plain_name("git:https://github.com") == "git:https://github.com"
+    @test Windows.plain_name("keyring.jl/v1/x") == "keyring.jl/v1/x"
+    for reserved in (name("github", "alice"), uppercase(name("github", "alice")),
+                     "Keyring.JL/v2/", "Keyring.jl/v2/x", "keyrıng.jl/v2/x")
+        @test_throws CredentialError(:validate, :invalid_identifier) Windows.plain_name(reserved)
+    end
 end
 
 @testset "Windows read ownership" begin
@@ -76,10 +108,14 @@ end
     @test_throws CredentialError read_fixture(oversized)
     @test all(==(0x61), oversized)  # never write using an out-of-range size
 
-    spelling = fixture(UInt16[0x61]; operation=:write, anonymous=true) do record
-        Windows.wide_identifier(record.target, Windows.MAX_TARGET_LENGTH, :write)
+    # The plain store matches the stored spelling and username exactly.
+    holds(target, username; kwargs...) = fixture(UInt16[0x61]; operation=:write, kwargs...) do record
+        Windows.holds(record, target, username, :write)
     end
-    @test spelling == "s"
+    @test holds("s", "u")
+    @test !holds("S", "u")
+    @test !holds("s", "U")
+    @test !holds("s", "u"; anonymous=true)
     @test_throws InterruptException fixture(UInt16[0x61]; operation=:delete) do _
         throw(InterruptException())
     end
