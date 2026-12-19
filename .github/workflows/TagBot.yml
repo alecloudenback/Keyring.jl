@@ -29,6 +29,27 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  # The tag above was pushed with the workflow token, which starts no workflow.
+  # Ask CI to build and publish the documentation for the newest release.
+  docs:
+    needs: TagBot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Publish documentation for the newest release
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if gh api "repos/$GITHUB_REPOSITORY/contents/$tag?ref=gh-pages" --silent 2>/dev/null; then
+            echo "Documentation for $tag is already published."
+          else
+            gh workflow run CI.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   verify:
     needs: TagBot
     if: >-

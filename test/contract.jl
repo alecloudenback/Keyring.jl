@@ -179,7 +179,8 @@ end
     end
     @test isnothing(Mac.check_status(:read, 0))
     for (code, reason) in ((-128, :cancelled), (-25293, :denied), (-25308, :interaction_required),
-                           (-25299, :conflict), (-25307, :unavailable), (-50, :native))
+                           (-25299, :conflict), (-25307, :unavailable), (-25294, :unavailable),
+                           (-25244, :denied), (-25302, :too_large), (-50, :native))
         @test_throws CredentialError(:delete, reason, code) Mac.check_status(:delete, code)
     end
     for operation in (:open, :read, :convert)

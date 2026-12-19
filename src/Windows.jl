@@ -89,12 +89,14 @@ function record_name(target, username)
     return name
 end
 
-# Keep the plain store out of the default store's records. Fold both ways,
-# because the Windows case mapping is not Julia's.
+# Keep the plain store out of the default store's records. The Windows case
+# mapping is not Julia's, so fold every character up and then down: that catches
+# a letter that only one direction maps onto the prefix, in any mixture.
 function plain_name(target)
-    if startswith(lowercase(target), PREFIX) || startswith(uppercase(target), uppercase(PREFIX))
+    startswith(lowercase(uppercase(target)), PREFIX) &&
         throw(CredentialError(:validate, :invalid_identifier))
-    end
+    length(transcode(UInt16, target)) <= MAX_TARGET_LENGTH ||
+        throw(CredentialError(:convert, :too_large))
     return target
 end
 

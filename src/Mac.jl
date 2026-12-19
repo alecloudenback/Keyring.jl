@@ -28,13 +28,16 @@ const STATUS_REASONS = Dict(
     -61 => :denied,                   # errSecWrPerm
     -25292 => :denied,                # errSecReadOnly
     -25293 => :denied,                # errSecAuthFailed
+    -25244 => :denied,                # errSecInvalidOwnerEdit
     -34018 => :denied,                # errSecMissingEntitlement
     -25308 => :interaction_required,  # errSecInteractionNotAllowed
     -25315 => :interaction_required,  # errSecInteractionRequired
     -25291 => :unavailable,           # errSecNotAvailable
+    -25294 => :unavailable,           # errSecNoSuchKeychain
     -25295 => :unavailable,           # errSecInvalidKeychain
     -25307 => :unavailable,           # errSecNoDefaultKeychain
     -25299 => :conflict,              # errSecDuplicateItem
+    -25302 => :too_large,             # errSecDataTooLarge
 )
 
 function check_status(operation, status)

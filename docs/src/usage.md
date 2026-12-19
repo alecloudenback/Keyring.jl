@@ -103,8 +103,8 @@ Alice's demo entry is saved as
 same user on the same computer.
 
 Windows accepts a secret of up to 2,560 bytes in UTF-16, a username of up to 513
-UTF-16 code units and an entry name of up to 32,767 characters. Larger values
-throw `CredentialError` with reason `:too_large`.
+UTF-16 code units and an entry name of up to 32,767 UTF-16 code units. Larger
+values throw `CredentialError` with reason `:too_large`.
 
 ### Entries saved by other programs
 
