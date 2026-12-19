@@ -1,8 +1,10 @@
 @testset "Secret Service without a session" begin
-    @test Linux.reason(true, Linux.IS_LOCKED) == :interaction_required
-    @test Linux.reason(true, 1) == :native
-    @test Linux.reason(false, Linux.IS_LOCKED) == :unavailable
-    @test Linux.reason(false, 0) == :unavailable
+    for (domain, code, reason) in ((:secret, 2, :interaction_required), (:secret, 1, :native),
+                                   (:io, 19, :cancelled), (:io, 14, :denied), (:io, 0, :unavailable),
+                                   (:dbus, 9, :denied), (:dbus, 2, :unavailable), (:dbus, 19, :native),
+                                   (:other, 2, :native))
+        @test Linux.reason(domain, Cint(code)) == reason
+    end
 
     # Walk a list the way libsecret returns one.
     payload = [Ptr{Cvoid}(8), Ptr{Cvoid}(16), Ptr{Cvoid}(24)]

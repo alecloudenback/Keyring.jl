@@ -117,12 +117,14 @@ This is usual over SSH and in containers.
 
 Entries appear in your password manager as `Keyring.jl: <target> (<username>)`.
 The service may ask you to unlock your keyring. If an entry stays locked, calls
-throw with reason `:interaction_required` and never report it as missing.
+throw with reason `:interaction_required`. If you dismiss a prompt for saving or
+deleting an entry, the call throws with reason `:cancelled`.
 
 New entries go to the default collection. If you later change the default,
 Keyring keeps updating an existing entry where it is. Should the same pair ever
-exist in two collections, reading or saving it throws with reason `:malformed`.
-`delete_credential` removes both, after which you can save it again.
+exist in two unlocked collections, reading or saving it throws with reason
+`:malformed`. `delete_credential` removes them one at a time, after which you
+can save the pair again.
 
 ### Entries saved by other programs
 

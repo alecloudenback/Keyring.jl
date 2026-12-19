@@ -53,11 +53,17 @@ delete entries in an unlocked collection. The schema name separates Keyring's
 entries from others in searches. It is not an access control, and a program that
 saves the same attributes without a schema can replace an entry.
 
+The Secret Service has no conditional operations. Keyring searches for an entry
+and then reads, updates or deletes it in a second call. A program that rewrites
+that entry's attributes between the two can redirect the operation to what has
+become a different pair. What counts as a match, and whether locked entries are
+listed at all, is up to the service.
+
 Secrets cross the bus in a session that libsecret negotiates with the service,
-encrypted when the service supports it. libsecret keeps its copy in memory that
-it tries to lock and wipes on release. Keyring
-discards libsecret's error messages, which can name entries, and reports only
-the numeric code. Keyring has been tested against GNOME Keyring.
+encrypted when both support it. libsecret keeps its copy in memory that it tries
+to lock and wipes on release. Keyring discards libsecret's error messages, which
+can name entries, and reports only the numeric code. CI runs the native tests
+against GNOME Keyring only.
 
 ## macOS
 

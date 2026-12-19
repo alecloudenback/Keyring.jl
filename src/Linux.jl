@@ -4,12 +4,31 @@ import ..Keyring: AbstractCredentialStore, CredentialError,
                   read_credential, write_credential, remove_credential
 
 const libsecret = "libsecret-1.so.0"
+const libgio = "libgio-2.0.so.0"
 const libgobject = "libgobject-2.0.so.0"
 const libglib = "libglib-2.0.so.0"
 
 const SCHEMA = "io.github.alecloudenback.Keyring"
 const SEARCH_ALL_AND_UNLOCK = Cint(1 << 1 | 1 << 2)
-const IS_LOCKED = 2  # SECRET_ERROR_IS_LOCKED
+
+const REASONS = Dict(
+    (:secret, 2) => :interaction_required,  # SECRET_ERROR_IS_LOCKED
+    (:io, 14) => :denied,                   # G_IO_ERROR_PERMISSION_DENIED
+    (:io, 19) => :cancelled,                # G_IO_ERROR_CANCELLED
+    (:dbus, 9) => :denied,                  # G_DBUS_ERROR_ACCESS_DENIED
+    (:dbus, 10) => :denied,                 # G_DBUS_ERROR_AUTH_FAILED
+    (:dbus, 2) => :unavailable,             # G_DBUS_ERROR_SERVICE_UNKNOWN
+    (:dbus, 3) => :unavailable,             # G_DBUS_ERROR_NAME_HAS_NO_OWNER
+    (:dbus, 4) => :unavailable,             # G_DBUS_ERROR_NO_REPLY
+    (:dbus, 11) => :unavailable,            # G_DBUS_ERROR_NO_SERVER
+    (:dbus, 15) => :unavailable,            # G_DBUS_ERROR_DISCONNECTED
+)
+
+# Other GIO failures mean the bus could not be reached.
+reason(domain, code) = get(REASONS, (domain, Int(code)), domain == :io ? :unavailable : :native)
+
+# Hold one loader reference for the life of the process.
+const loaded = Ref(false)
 
 """
 The freedesktop Secret Service, as provided by GNOME Keyring, KWallet or
@@ -22,13 +41,15 @@ an existing item is updated in whichever collection holds it.
 
 The service may prompt to unlock a collection. An item that stays locked throws
 `CredentialError` with reason `:interaction_required`. A missing library, session
-bus or service throws with reason `:unavailable`.
+bus or service throws with reason `:unavailable`. Keyring finds an item and then
+acts on it in separate calls, so a program that rewrites that item's attributes
+in between can redirect the operation.
 """
 struct SecretService <: AbstractCredentialStore
     function SecretService()
         Sys.islinux() || throw(CredentialError(:open, :unsupported))
-        loaded = Base.Libc.Libdl.dlopen(libsecret; throw_error=false)
-        isnothing(loaded) && throw(CredentialError(:open, :unavailable))
+        loaded[] || (loaded[] = !isnothing(Base.Libc.Libdl.dlopen(libsecret; throw_error=false)))
+        loaded[] || throw(CredentialError(:open, :unavailable))
         new()
     end
 end
@@ -45,9 +66,12 @@ struct GList
     prev::Ptr{GList}
 end
 
-# Errors from GLib and D-Bus mean the service could not be reached.
-reason(from_libsecret, code) =
-    !from_libsecret ? :unavailable : code == IS_LOCKED ? :interaction_required : :native
+function domain(quark)
+    quark == ccall((:secret_error_get_quark, libsecret), UInt32, ()) && return :secret
+    quark == ccall((:g_io_error_quark, libgio), UInt32, ()) && return :io
+    quark == ccall((:g_dbus_error_quark, libgio), UInt32, ()) && return :dbus
+    return :other
+end
 
 # Run a call that reports through a trailing GError**. The message can name
 # items, so keep only the code.
@@ -57,8 +81,7 @@ function checked(f, operation)
     slot[] == C_NULL && return result
     err = unsafe_load(slot[])
     ccall((:g_error_free, libglib), Cvoid, (Ptr{GError},), slot[])
-    domain = ccall((:secret_error_get_quark, libsecret), UInt32, ())
-    throw(CredentialError(operation, reason(err.domain == domain, err.code), err.code))
+    throw(CredentialError(operation, reason(domain(err.domain), err.code), err.code))
 end
 
 # A false result without a GError is a rejected argument.
@@ -79,7 +102,7 @@ function with_table(f, entries...)
                   release, release)
     try
         for (key, value) in entries
-            ccall((:g_hash_table_insert, libglib), Cvoid, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}),
+            ccall((:g_hash_table_insert, libglib), Cint, (Ptr{Cvoid}, Ptr{UInt8}, Ptr{UInt8}),
                   table, duplicate(key), duplicate(value))
         end
         return f(table)
@@ -152,6 +175,10 @@ function with_items(f, operation, query)
     end
 end
 
+# libsecret reports success when the user dismisses a prompt that the service
+# raised for a creation or deletion. Look again before reporting the outcome.
+present(operation, query) = with_items(!isempty, operation, query)
+
 # Two items for one pair can arise when the default collection changes.
 # Refuse to choose. Deleting the pair removes both.
 function single(items, operation)
@@ -193,13 +220,13 @@ end
 
 function write_credential(::SecretService, target, username, bytes)
     with_query(target, username) do query
-        # libsecret copies the bytes into memory it tries to lock and later wipes.
-        value = ccall((:secret_value_new, libsecret), Ptr{Cvoid},
-                      (Ptr{UInt8}, Cssize_t, Cstring), bytes, length(bytes), "text/plain")
-        value == C_NULL && throw(CredentialError(:convert, :unavailable))
-        with_value(value) do value
-            with_items(:write, query) do items
-                item = single(items, :write)
+        created = with_items(:write, query) do items
+            item = single(items, :write)
+            # libsecret copies the bytes into memory it tries to lock and later wipes.
+            value = ccall((:secret_value_new, libsecret), Ptr{Cvoid},
+                          (Ptr{UInt8}, Cssize_t, Cstring), bytes, length(bytes), "text/plain")
+            value == C_NULL && throw(CredentialError(:convert, :unavailable))
+            with_value(value) do value
                 succeed(:write) do slot
                     if isnothing(item)
                         ccall((:secret_service_store_sync, libsecret), Cint,
@@ -215,14 +242,16 @@ function write_credential(::SecretService, target, username, bytes)
                     end
                 end
             end
+            return isnothing(item)
         end
+        created && !present(:write, query) && throw(CredentialError(:write, :cancelled))
     end
     return nothing
 end
 
 function remove_credential(::SecretService, target, username)
     with_query(target, username) do query
-        with_items(:delete, query) do items
+        found = with_items(:delete, query) do items
             for item in items
                 succeed(:delete) do slot
                     ccall((:secret_item_delete_sync, libsecret), Cint,
@@ -231,6 +260,8 @@ function remove_credential(::SecretService, target, username)
             end
             return !isempty(items)
         end
+        found && present(:delete, query) && throw(CredentialError(:delete, :cancelled))
+        return found
     end
 end
 
