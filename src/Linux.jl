@@ -88,7 +88,7 @@ function with_table(f, entries...)
     end
 end
 
-# libsecret adds the schema name to every search, so only Keyring's items match.
+# libsecret adds the schema name to every search and to every item it stores.
 # A null attribute type is SECRET_SCHEMA_ATTRIBUTE_STRING.
 function with_query(f, target, username)
     with_table("target" => nothing, "username" => nothing) do types
@@ -96,11 +96,28 @@ function with_query(f, target, username)
                        (Cstring, Cint, Ptr{Cvoid}), SCHEMA, 0, types)
         try
             with_table("target" => target, "username" => username) do attributes
-                return f(schema, attributes)
+                return f((; schema, attributes, target, username))
             end
         finally
             ccall((:secret_schema_unref, libsecret), Cvoid, (Ptr{Cvoid},), schema)
         end
+    end
+end
+
+# The service decides what a search matches, and some match loosely or add
+# attributes of their own. Accept an item only if it names exactly this pair.
+function holds(item, query)
+    attributes = ccall((:secret_item_get_attributes, libsecret), Ptr{Cvoid}, (Ptr{Cvoid},), item)
+    attributes == C_NULL && return false
+    try
+        expected = ("xdg:schema" => SCHEMA, "target" => query.target, "username" => query.username)
+        return all(expected) do (key, text)
+            value = ccall((:g_hash_table_lookup, libglib), Ptr{UInt8},
+                          (Ptr{Cvoid}, Cstring), attributes, key)
+            return value != C_NULL && unsafe_string(value) == text
+        end
+    finally
+        ccall((:g_hash_table_unref, libglib), Cvoid, (Ptr{Cvoid},), attributes)
     end
 end
 
@@ -116,14 +133,14 @@ end
 
 # Yield every item saved for the pair, in any collection, after the service
 # has tried to unlock them. libsecret ignores a failed unlock, so check.
-function with_items(f, operation, schema, attributes)
+function with_items(f, operation, query)
     list = checked(operation) do slot
         ccall((:secret_service_search_sync, libsecret), Ptr{GList},
               (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Cint, Ptr{Cvoid}, Ref{Ptr{GError}}),
-              C_NULL, schema, attributes, SEARCH_ALL_AND_UNLOCK, C_NULL, slot)
+              C_NULL, query.schema, query.attributes, SEARCH_ALL_AND_UNLOCK, C_NULL, slot)
     end
     try
-        items = elements(list)
+        items = filter!(item -> holds(item, query), elements(list))
         for item in items
             locked = ccall((:secret_item_get_locked, libsecret), Cint, (Ptr{Cvoid},), item)
             iszero(locked) || throw(CredentialError(operation, :interaction_required))
@@ -152,8 +169,8 @@ function with_value(f, value)
 end
 
 function read_credential(::SecretService, target, username)
-    with_query(target, username) do schema, attributes
-        with_items(:read, schema, attributes) do items
+    with_query(target, username) do query
+        with_items(:read, query) do items
             item = single(items, :read)
             isnothing(item) && return nothing
             succeed(:read) do slot
@@ -175,19 +192,21 @@ function read_credential(::SecretService, target, username)
 end
 
 function write_credential(::SecretService, target, username, bytes)
-    with_query(target, username) do schema, attributes
-        # libsecret copies the bytes into memory it locks and later wipes.
+    with_query(target, username) do query
+        # libsecret copies the bytes into memory it tries to lock and later wipes.
         value = ccall((:secret_value_new, libsecret), Ptr{Cvoid},
                       (Ptr{UInt8}, Cssize_t, Cstring), bytes, length(bytes), "text/plain")
+        value == C_NULL && throw(CredentialError(:convert, :unavailable))
         with_value(value) do value
-            with_items(:write, schema, attributes) do items
+            with_items(:write, query) do items
                 item = single(items, :write)
                 succeed(:write) do slot
                     if isnothing(item)
                         ccall((:secret_service_store_sync, libsecret), Cint,
                               (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Ptr{UInt8}, Cstring, Ptr{Cvoid},
                                Ptr{Cvoid}, Ref{Ptr{GError}}),
-                              C_NULL, schema, attributes, C_NULL, "Keyring.jl: $target ($username)",
+                              C_NULL, query.schema, query.attributes, C_NULL,
+                              "Keyring.jl: $target ($username)",
                               value, C_NULL, slot)
                     else
                         ccall((:secret_item_set_secret_sync, libsecret), Cint,
@@ -202,8 +221,8 @@ function write_credential(::SecretService, target, username, bytes)
 end
 
 function remove_credential(::SecretService, target, username)
-    with_query(target, username) do schema, attributes
-        with_items(:delete, schema, attributes) do items
+    with_query(target, username) do query
+        with_items(:delete, query) do items
             for item in items
                 succeed(:delete) do slot
                     ccall((:secret_item_delete_sync, libsecret), Cint,
