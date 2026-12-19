@@ -24,8 +24,9 @@ struct WindowsCredentialManager <: AbstractCredentialStore
 end
 
 """
-Generic credentials stored under the plain target name, as Keyring 1 and other
-tools write them. Use it to read or migrate such records.
+Generic credentials stored under the plain target name with a UTF-16LE text
+secret, as written by Keyring 1. Only use this store with programs that use
+the same encoding. Other formats can silently decode to a different secret.
 
 Windows keeps one record per target and ignores case when matching it, so this
 store holds one username and one spelling per target. A write that would replace
