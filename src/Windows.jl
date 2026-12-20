@@ -34,6 +34,10 @@ a record with a different username or spelling throws `CredentialError` with
 reason `:conflict`. That check and the write are separate calls and cannot protect
 against another process. Records without a username never match. Targets inside
 the default store's reserved prefix are rejected with `:invalid_identifier`.
+
+A write replaces the whole record. It clears any comment, alias and attributes
+that another program set, and the record then persists for this user on this
+machine only.
 """
 struct PlainCredentialManager <: AbstractCredentialStore
     function PlainCredentialManager()
@@ -89,12 +93,14 @@ function record_name(target, username)
     return name
 end
 
-# Keep the plain store out of the default store's records. Fold both ways,
-# because the Windows case mapping is not Julia's.
+# Keep the plain store out of the default store's records. The Windows case
+# mapping is not Julia's, so fold every character up and then down: that catches
+# a letter that only one direction maps onto the prefix, in any mixture.
 function plain_name(target)
-    if startswith(lowercase(target), PREFIX) || startswith(uppercase(target), uppercase(PREFIX))
+    startswith(lowercase(uppercase(target)), PREFIX) &&
         throw(CredentialError(:validate, :invalid_identifier))
-    end
+    length(transcode(UInt16, target)) <= MAX_TARGET_LENGTH ||
+        throw(CredentialError(:convert, :too_large))
     return target
 end
 

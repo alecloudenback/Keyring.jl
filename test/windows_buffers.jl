@@ -45,8 +45,15 @@ end
     @test Windows.plain_name("git:https://github.com") == "git:https://github.com"
     @test Windows.plain_name("keyring.jl/v1/x") == "keyring.jl/v1/x"
     for reserved in (name("github", "alice"), uppercase(name("github", "alice")),
-                     "Keyring.JL/v2/", "Keyring.jl/v2/x", "keyrıng.jl/v2/x")
+                     "Keyring.JL/v2/", "Keyring.jl/v2/x", "keyrıng.jl/v2/x",
+                     "\u212aeyr\u0131ng.jl/v2/x")
         @test_throws CredentialError(:validate, :invalid_identifier) Windows.plain_name(reserved)
+    end
+
+    # Windows counts a target in UTF-16 code units.
+    @test Windows.plain_name("a"^Windows.MAX_TARGET_LENGTH) == "a"^Windows.MAX_TARGET_LENGTH
+    for long in ("a"^(Windows.MAX_TARGET_LENGTH + 1), "🔑"^(Windows.MAX_TARGET_LENGTH ÷ 2 + 1))
+        @test_throws CredentialError(:convert, :too_large) Windows.plain_name(long)
     end
 end
 

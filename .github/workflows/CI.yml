@@ -50,8 +50,13 @@ jobs:
           Pkg.instantiate()
           include(joinpath(pwd(), "docs", "make.jl"))
 
+  # A tag that TagBot pushes with the workflow token starts no workflow, so
+  # TagBot asks for a run on the tag. Publish for that as for a push.
   deploy:
-    if: github.event_name == 'push'
+    needs: test
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
