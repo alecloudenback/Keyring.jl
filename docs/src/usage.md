@@ -127,6 +127,10 @@ it. Windows checks the entry separately from the write or deletion. Avoid
 changing the same plain target from two processes at once. Entries without
 a username never match.
 
+`set_credential` replaces the whole entry. Windows drops any comment, alias and
+attributes that the other program set. The entry is then kept for this user on
+this machine only, even if it roamed with a domain profile before.
+
 On macOS, generic passwords that other programs saved in the default keychain
 with the same service and account are ordinary entries. macOS may ask you to
 allow access.
